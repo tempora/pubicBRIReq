@@ -546,8 +546,10 @@
         if (job) job.catch(() => {});
         const ts = parallel ? null : render(directions);
         let peakGlobal = withAshMainHeap((ex, heap) => {
-          const dirs = Int32Array.from(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a))));
-          return ex.engine_peak(heap.put(dirs), dirs.length / 2, cropSamples, heap.put(legacy), legacy.length, ts ? ts.peak : 0);
+          const n = postGrid.elevs.length * postGrid.azims.length;
+          const dirs = ashKeep("peakDirs", [spatialRes], 8 * n, (ptr) =>
+            new Int32Array(ex.memory.buffer, ptr, 2 * n).set(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a)))));
+          return ex.engine_peak(dirs, n, cropSamples, heap.put(legacy), legacy.length, ts ? ts.peak : 0);
         });
         const tsChannels = job ? await job : ts.channels;
         if (!(peakGlobal > 0)) peakGlobal = 1e-12;

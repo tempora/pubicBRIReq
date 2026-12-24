@@ -11,6 +11,19 @@ use crate::sub::SubAlign;
 /// Samples convolved exactly by the peak scan; later ones are only bounded.
 const EARLY: usize = 512;
 const BLOCK: usize = 256;
+/// Taps of the first test in the peak scan.
+const FIRST: usize = 16;
+
+/// A base channel for the peak scan.
+struct Base {
+    /// Its first samples after the EQ, their maximum and that from
+    /// `HRIR + FIRST` on.
+    out: [f32; EARLY],
+    max: f64,
+    after: f64,
+    /// Bound on the later samples.
+    late: f64,
+}
 
 #[derive(Default)]
 pub struct Engine {
@@ -265,26 +278,42 @@ impl Session {
         }
         let gain = e.scale.abs();
         let early = EARLY.min(crop);
-        let head = &eq[..eq.len().min(EARLY)];
-        let l2 = |from: usize| l2_norm(&eq[from.min(eq.len())..]);
+        let mut taps = [0.0f32; EARLY];
+        let head = eq.len().min(EARLY);
+        taps[..head].copy_from_slice(&eq[..head]);
+        // L2 of the EQ from tap k on, for ascending k.
+        let l2: Vec<(usize, f64)> = {
+            let mut from = [0, 1, 2, 4, 8, FIRST, 32, BLOCK, EARLY - HRIR + 1].map(|k| (k, 0.0));
+            let mut sum = 0.0;
+            let mut end = eq.len();
+            for (k, l2) in from.iter_mut().rev() {
+                if *k < end {
+                    sum += eq[*k..end].iter().map(|&v| v as f64 * v as f64).sum::<f64>();
+                    end = *k;
+                }
+                *l2 = sum.sqrt();
+            }
+            from.to_vec()
+        };
+        let l2 = |k: usize| l2.iter().find(|v| v.0 == k).map_or(0.0, |v| v.1);
         let (all, far, rest) = (l2(0), l2(EARLY - HRIR + 1), l2(BLOCK));
         let near = l2_norm(&eq[..BLOCK.min(eq.len())]);
         // |x * eq| <= max|x| * |eq[..k]|_1 + |x|_2 * |eq[k..]|_2 for any k.
-        let splits: Vec<(f64, f64)> = [0usize, 1, 2, 4, 8, 16, 32]
-            .iter()
-            .map(|&k| (eq.iter().take(k).map(|v| v.abs() as f64).sum(), l2(k)))
-            .collect();
+        let splits = [0usize, 1, 2, 4, 8, FIRST, 32].map(|k| (eq.iter().take(k).map(|v| v.abs() as f64).sum::<f64>(), l2(k)));
 
-        // Base channels: exact early part, its maximum, and a bound on the rest.
+        // Base channels: exact early part, and a bound on the rest.
         let span = eq.len().div_ceil(BLOCK) + 1;
-        let base: Vec<(Vec<f32>, f64)> = e
+        let mut x = [0.0f32; 2 * EARLY]; // zeros, then the input
+        let base: Vec<Base> = e
             .base
             .chunks_exact(e.nfft.max(1))
             .zip(&e.base_near)
             .zip(&e.base_blocks)
             .map(|((b, &window), blocks)| {
-                let mut out = vec![0.0f32; early];
-                convolve_head(&b[..early.min(b.len())], head, &mut out);
+                let mut out = [0.0f32; EARLY];
+                x[EARLY..].fill(0.0);
+                x[EARLY..][..early.min(b.len())].copy_from_slice(&b[..early.min(b.len())]);
+                fir_add(&x, &taps, 0, EARLY, &mut out[..early]);
                 let mut run = 0.0;
                 let long = (0..blocks.len())
                     .map(|i| {
@@ -292,64 +321,94 @@ impl Session {
                         run
                     })
                     .fold(0.0, f64::max);
-                (out, near * window + rest * long.sqrt())
+                Base {
+                    max: max_abs_f32(&out) as f64,
+                    after: max_abs_f32(&out[HRIR + FIRST..]) as f64,
+                    late: near * window + rest * long.sqrt(),
+                    out,
+                }
             })
             .collect();
-        let quiet = (vec![0.0f32; early], 0.0);
-        let base_max: Vec<f64> = base.iter().map(|(b, _)| max_abs_f32(b) as f64).collect();
+        let quiet = Base { out: [0.0; EARLY], max: 0.0, after: 0.0, late: 0.0 };
+        let base_of = |ch: Option<usize>| ch.map_or(&quiet, |c| &base[c]);
 
-        let mut order: Vec<(f64, usize, Option<usize>)> = Vec::with_capacity(dirs.len());
+        // Upper bound of every ear.
+        let mut bounds: Vec<(f64, usize, Option<usize>)> = Vec::with_capacity(dirs.len());
+        let mut top = 0;
         for d in dirs.chunks_exact(2) {
             for ear in 0..2 {
                 let (elev, az) = (d[0] as usize, d[1] as usize);
                 let c = (elev * AZIMS + az) * 2 + ear;
                 let ch = e.base_channel(az, ear);
+                let b = base_of(ch);
                 let [max, l2, tail] = e.stats[c].map(|v| v as f64 * gain);
-                let both = l2.hypot(tail);
+                let both = (l2 * l2 + tail * tail).sqrt();
                 let cell = splits.iter().map(|(a, b)| (max + tail) * a + both * b).fold(f64::INFINITY, f64::min);
-                let late = if crop > EARLY { l2 * far + tail * all + ch.map_or(0.0, |c| base[c].1) } else { 0.0 };
-                order.push(((cell + ch.map_or(0.0, |c| base_max[c])).max(late) * 1.002, c, ch));
+                let late = if crop > EARLY { l2 * far + tail * all + b.late } else { 0.0 };
+                bounds.push(((cell + b.max).max(late) * 1.002, c, ch));
+                if bounds[top].0 < bounds[bounds.len() - 1].0 {
+                    top = bounds.len() - 1;
+                }
             }
         }
-        order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
 
-        // The convolution runs in tap segments; a direction is dropped as soon
+        // The convolution runs in tap segments; an ear is dropped as soon
         // as the part done plus a bound on the remaining taps stays below the
         // running peak.
-        let mut taps = [0.0f32; EARLY];
-        taps[..head.len()].copy_from_slice(head);
         const SEGMENTS: [usize; 6] = [0, 16, 48, 128, 256, EARLY];
         let left: Vec<f64> = SEGMENTS.iter().map(|&k| if k < EARLY { l2_norm(&taps[k..]) * 1.002 } else { 0.0 }).collect();
         let mut peak = floor;
-        let mut x = [0.0f32; 2 * EARLY]; // zeros, then the cell
         let mut y = vec![0.0f32; early];
-        'dirs: for (bound, c, ch) in order {
+        let mut search = |c: usize, ch: Option<usize>, peak: &mut f32| {
+            x[EARLY..].fill(0.0);
+            e.add_cell(c, &mut x[EARLY..]);
+            let b = base_of(ch);
+            y.copy_from_slice(&b.out[..early]);
+            let [_, l2, tail] = e.stats[c].map(|v| v as f64 * gain);
+            let norm = l2.hypot(tail);
+            for (k, left) in SEGMENTS.windows(2).zip(&left[1..]) {
+                fir_add(&x, &taps, k[0], k[1], &mut y);
+                if max_abs_f32(&y) as f64 + norm * left < *peak as f64 {
+                    return;
+                }
+            }
+            *peak = peak.max(max_abs_f32(&y));
+            if crop > EARLY && (l2 * far + tail * all + b.late) * 1.002 >= *peak as f64 {
+                // Not provably early: convolve the whole channel.
+                let full = e.channel(c / 2 / AZIMS, c / 2 % AZIMS, c % 2, crop);
+                let n = next_pow2(crop + eq.len());
+                let plan = ConvPlan::build(&mut self.fft_cache, &eq, n);
+                let mut out = vec![0.0f32; n];
+                self.fft_cache.convolve_real_c(&full, &plan, &mut out);
+                *peak = peak.max(max_abs_f32(&out[..crop]));
+            }
+        };
+        // The most promising ear first: few others can still exceed it.
+        if let Some(&(_, c, ch)) = bounds.get(top).filter(|b| b.0 >= floor as f64) {
+            search(c, ch, &mut peak);
+            bounds.swap_remove(top);
+        }
+        bounds.retain(|b| b.0 >= peak as f64);
+        bounds.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let first_left = l2(FIRST);
+        let mut xs = [0.0f32; 2 * EARLY];
+        for (bound, c, ch) in bounds {
             if bound < peak as f64 {
                 break;
             }
-            x[EARLY..].fill(0.0);
-            e.add_cell(c, &mut x[EARLY..]);
-            y.copy_from_slice(&ch.map_or(&quiet, |c| &base[c]).0);
-            let norm = e.stats[c][1].hypot(e.stats[c][2]) as f64 * gain;
-            for (k, left) in SEGMENTS.windows(2).zip(&left[1..]) {
-                fir_add(&x, &taps, k[0], k[1], &mut y);
-                if max_abs_f32(&y) as f64 + norm * left < peak as f64 {
-                    continue 'dirs;
-                }
-            }
-            peak = peak.max(max_abs_f32(&y));
-            if crop > EARLY {
-                let [_, l2, tail] = e.stats[c].map(|v| v as f64 * gain);
-                let late = (l2 * far + tail * all + ch.map_or(0.0, |c| base[c].1)) * 1.002;
-                if late >= peak as f64 {
-                    // Not provably early: convolve the whole channel.
-                    let full = e.channel(c / 2 / AZIMS, c / 2 % AZIMS, c % 2, crop);
-                    let n = next_pow2(crop + eq.len());
-                    let plan = ConvPlan::build(&mut self.fft_cache, &eq, n);
-                    let mut out = vec![0.0f32; n];
-                    self.fft_cache.convolve_real_c(&full, &plan, &mut out);
-                    peak = peak.max(max_abs_f32(&out[..crop]));
-                }
+            // Cheap test: the cell's first 256 samples through the first
+            // taps exactly, everything else as a bound.
+            let b = base_of(ch);
+            let [_, l2, tail] = e.stats[c].map(|v| v as f64 * gain);
+            let mut ys = [0.0f32; HRIR + FIRST];
+            ys.copy_from_slice(&b.out[..HRIR + FIRST]);
+            e.add_cell(c, &mut xs[EARLY..EARLY + HRIR]);
+            fir_add(&xs, &taps, 0, FIRST, &mut ys);
+            xs[EARLY..EARLY + HRIR].fill(0.0);
+            let early = (max_abs_f32(&ys) as f64).max(b.after) + l2 * first_left + tail * all;
+            let late = if crop > EARLY { l2 * far + tail * all + b.late } else { 0.0 };
+            if early.max(late) * 1.002 >= peak as f64 {
+                search(c, ch, &mut peak);
             }
         }
         self.engine = e;
@@ -454,14 +513,6 @@ fn energy(b: &[f32]) -> f64 {
         sum.iter_mut().zip(b).for_each(|(s, v)| *s += v * v);
     }
     sum.iter().map(|&v| v as f64).sum()
-}
-
-/// `out += (x * h)[..out.len()]`.
-fn convolve_head(x: &[f32], h: &[f32], out: &mut [f32]) {
-    let n = out.len();
-    for (k, &a) in h.iter().enumerate().take(n) {
-        out[k..].iter_mut().zip(x).for_each(|(o, &v)| *o += a * v);
-    }
 }
 
 /// `y += x * h[from..to]` with `x` starting at `x[EARLY]`; four taps per pass.
