@@ -744,171 +744,150 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   }
 }
 
-// ---------- Resident session smoke ----------
+// ---------- HRIR grid (grid.rs) ----------
+const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); if (!ok) failures++; };
 {
   ex.init();
-  const nMeas = 300, irLen = 128, fs = 44100;
+  const nMeas = 300, irLen = 128;
   const positions = new Float32Array(nMeas * 3);
   for (let i = 0; i < nMeas; i++) { positions[i * 3] = rnd() * 360 - 180; positions[i * 3 + 1] = rnd() * 140 - 70; positions[i * 3 + 2] = 1; }
-  const irFlat = new Float32Array(nMeas * 2 * irLen);
-  for (let i = 0; i < irFlat.length; i++) irFlat[i] = rnd() * Math.exp(-(i % irLen) / 25);
-  // Non-identity LP: prep must filter ONLY for peak detection (js/ash-worker.js),
-  // stored grid cells stay unfiltered.
-  const lpSections = [{ b0: 0.3, b1: 0.4, b2: 0.1, a1: -0.9, a2: 0.2 }];
-  const identSos = new Float64Array([0.3, 0.4, 0.1, -0.9, 0.2]);
-  const A = allocWrite(Float32Array, irFlat); const P = allocWrite(Float32Array, positions); const S = allocWrite(Float64Array, identSos);
-  ex.sofa_init(fs, nMeas, 2, irLen, A.ptr, irFlat.length, P.ptr, positions.length, Math.min(256, irLen), S.ptr, 1, 0, 0, 0);
-  free(A); free(P); free(S);
-  const eiArr = new Int32Array([12]);
-  const E = allocWrite(Int32Array, eiArr);
-  const N = allocOut(Int32Array, 72);
-  ex.build_rows(E.ptr, 1, N.ptr);
-  const nearest = N.read(Int32Array).slice(); free(N);
-  // reference grid
-  const refCells = [];
-  let nearestOk = true;
-  const refNearest = [];
-  for (let az = 0; az < 72; az++) {
-    const tAz = az * 5, tEl = 0;
+  positions.set(positions.subarray(30, 33), 60); // a duplicate: the first one wins
+  const P = allocWrite(Float32Array, positions), N = allocOut(Int32Array, 1800);
+  const bruteNearest = (fix) => Int32Array.from({ length: 1800 }, (_, i) => {
+    const [tAz, tEl] = fix((i % 72) * 5, Math.floor(i / 72) * 5 - 60);
     let best = 0, bd = Infinity;
-    for (let i = 0; i < nMeas; i++) { const dAz = positions[i * 3] - tAz; const dEl = positions[i * 3 + 1] - tEl; const d = Math.sqrt(dEl * dEl + dAz * dAz); if (d < bd) { bd = d; best = i; } }
-    refNearest.push(best);
-    if (nearest[az] !== best) nearestOk = false;
-    const prep = [0, 1].map(c => {
-      const base = (best * 2 + c) * irLen; const raw = Float64Array.from(irFlat.subarray(base, base + irLen));
-      const lp = sosFilterRef(raw, lpSections);
-      let bi = 0; for (let i = 1; i < lp.length; i++) if (lp[i] > lp[bi]) bi = i;
-      return { raw, bi };
-    });
-    const earliest = Math.min(prep[0].bi, prep[1].bi);
-    const shift = Math.min(58, irLen - 1) - earliest;
-    const cell = [new Float64Array(256), new Float64Array(256)];
-    for (let c = 0; c < 2; c++) for (let i = 0; i < Math.min(irLen, 256); i++) { const s = i - shift; cell[c][i] = s >= 0 && s < irLen ? prep[c].raw[s] : 0; }
-    refCells.push(cell);
-  }
-  console.log(`${nearestOk ? "PASS" : "FAIL"} session nearest indices (72 cells)`);
-  if (!nearestOk) failures++;
-  const refFlat = new Float64Array(72 * 2 * 256);
-  refCells.forEach((cell, az) => { refFlat.set(cell[0], az * 512); refFlat.set(cell[1], az * 512 + 256); });
-  const C = allocOut(Float32Array, 72 * 512);
-  ex.collect_rows(E.ptr, 1, C.ptr);
-  const gotFlat = C.read().slice(); free(C);
-  check("session build_rows grid", gotFlat, refFlat, -120);
-
-  // df_eq_rows
-  const D = allocOut(Float32Array, 32769);
-  ex.df_eq_rows(E.ptr, 1, D.ptr);
-  const gotDf = D.read().slice(0, 32769); free(D);
-  const sumDb = new Float64Array(32769); let cnt = 0;
-  for (const cell of refCells) for (let c = 0; c < 2; c++) { const mag = rfftMagRef(cell[c], 65536); for (let b = 0; b < 32769; b++) sumDb[b] += 20 * Math.log10(Math.max(mag[b], 1e-12)); cnt++; }
-  for (let b = 0; b < 32769; b++) sumDb[b] /= cnt;
-  check("session df_eq_rows (dB)", gotDf, sumDb, -80);
-
-  // apply_fir256
-  const fir = new Float32Array(256); for (let i = 0; i < 256; i++) fir[i] = rnd() * Math.exp(-i / 40) * 0.05;
-  const F = allocWrite(Float32Array, fir);
-  ex.apply_fir256(F.ptr, fir.length, E.ptr, 1);
-  free(F);
-  const plan = convolveFftPlanRef(Float64Array.from(fir), 512);
-  const refAfterFir = new Float64Array(refFlat.length);
-  for (let k = 0; k < 72 * 2; k++) {
-    const seg = refFlat.subarray(k * 256, k * 256 + 256);
-    const conv = convolveFftPlannedRef(seg, plan);
-    refAfterFir.set(conv.subarray(0, 256), k * 256);
-  }
-  const C2 = allocOut(Float32Array, 72 * 512);
-  ex.collect_rows(E.ptr, 1, C2.ptr);
-  const gotFir = C2.read().slice(); free(C2);
-  check("session apply_fir256", gotFir, refAfterFir, -85);
-
-  // room/lf staging + df_calib (no room, inv=0.5, LF inactive)
-  ex.set_room(0, 0, 0, 30, 330, 65536);
-  ex.set_lf(0, 0, S0ptr(), 0, 1, 0.5, 0);
-  function S0ptr() { return 0; }
-  const DC = allocOut(Float32Array, 32769);
-  ex.df_calib(E.ptr, 1, DC.ptr);
-  const gotCal = DC.read().slice(0, 32769); free(DC);
-  const sumDb2 = new Float64Array(32769); cnt = 0;
-  for (let k = 0; k < 72 * 2; k++) {
-    const seg = Float64Array.from(refAfterFir.subarray(k * 256, k * 256 + 256));
-    const sig = new Float64Array(65536); sig.set(seg);
-    for (let i = 0; i < sig.length; i++) sig[i] *= 0.5;
-    const mag = rfftMagRef(sig, 65536);
-    for (let b = 0; b < 32769; b++) sumDb2[b] += 20 * Math.log10(Math.max(mag[b], 1e-12)); cnt++;
-  }
-  for (let b = 0; b < 32769; b++) sumDb2[b] /= cnt;
-  check("session df_calib (dB)", gotCal, sumDb2, -80);
-
-  // set_eq + post_peak_items + compute_pairs
-  const eq = new Float32Array(256); for (let i = 0; i < 256; i++) eq[i] = rnd() * Math.exp(-i / 60) * 0.02;
-  const crop = 512;
-  const legacy = new Float64Array([0.9, 0.1, 0.0, -0.2, 0.05]);
-  const EQa = allocWrite(Float32Array, eq); const LG = allocWrite(Float64Array, legacy);
-  ex.set_eq(EQa.ptr, eq.length, crop, LG.ptr, legacy.length);
-  free(EQa); free(LG);
-  const eqPlan = convolveFftPlanRef(Float64Array.from(eq), nextPowerOf2(crop + eq.length - 1));
-  const legacyObj = [{ b0: legacy[0], b1: legacy[1], b2: legacy[2], a1: legacy[3], a2: legacy[4] }];
-  function refPair(azIdx, cellL, cellR) {
-    const outs = [];
-    for (const cell of [cellL, cellR]) {
-      const sig = new Float64Array(65536); sig.set(cell);
-      for (let i = 0; i < sig.length; i++) sig[i] *= 0.5;
-      const conv = convolveFftPlannedRef(sig.subarray(0, crop), eqPlan);
-      const tmp = new Float32Array(crop); const seg = conv.subarray(0, crop);
-      // legacy: f64 state, f32 stored per section (single section)
-      applyBiquadRef(seg, tmp, legacyObj[0]);
-      outs.push(Float64Array.from(tmp));
+    for (let m = 0; m < nMeas; m++) {
+      const a = Math.fround(positions[m * 3] - tAz), e = Math.fround(positions[m * 3 + 1] - tEl);
+      const d = Math.fround(Math.fround(e * e) + Math.fround(a * a));
+      if (d < bd) { bd = d; best = m; }
     }
-    return outs;
+    return best;
+  });
+  for (const [name, args, fix] of [["none", [0, 0, 0], (a, e) => [a, e]], ["left_start", [3, 0, 0], (a, e) => [(a + 90) % 360, e]], ["elevation offset", [8, 0, -5], (a, e) => [a, e - 5]]]) {
+    ex.nearest_grid(P.ptr, nMeas, ...args, N.ptr);
+    const got = N.read(Int32Array), ref = bruteNearest(fix);
+    passed(ref.every((v, i) => v === got[i]), `nearest_grid (${name})`);
   }
-  // post_peak_items: items from grid az 6 (30deg) and 18 (90deg)
-  const itemsData = new Float32Array(2 * (1 + 512));
-  const itemAzs = [30, 90]; const itemIdx = [6, 18];
-  itemIdx.forEach((azIdx, it) => {
-    const base = it * 513;
-    itemsData[base] = itemAzs[it];
-    itemsData.set(gotFir.subarray(azIdx * 512, azIdx * 512 + 256), base + 1);
-    itemsData.set(gotFir.subarray(azIdx * 512 + 256, azIdx * 512 + 512), base + 1 + 256);
-  });
-  const IA = allocWrite(Float32Array, itemsData);
-  const peak = ex.post_peak_items(IA.ptr, 2);
-  free(IA);
-  let refPeak = 0;
-  // reference must use the same (post-FIR) cells the wasm saw: gotFir
-  itemIdx.forEach(azIdx => {
-    const cl = gotFir.subarray(azIdx * 512, azIdx * 512 + 256);
-    const cr = gotFir.subarray(azIdx * 512 + 256, azIdx * 512 + 512);
-    for (const seg of refPair(azIdx, cl, cr)) for (const v of seg) refPeak = Math.max(refPeak, Math.abs(v));
-  });
-  const peakRel = Math.abs(peak - refPeak) / refPeak;
-  console.log(`${peakRel < 1e-3 ? "PASS" : "FAIL"} session post_peak_items: wasm ${peak} ref ${refPeak} relDiff ${peakRel.toExponential(2)}`);
-  if (peakRel >= 1e-3) failures++;
-  // Same directions grid-resident, with hopeless directions skipped.
-  {
-    const D = allocWrite(Int32Array, new Int32Array([12, 6, 12, 18]));
-    const ok = ex.post_peak_grid_dirs(D.ptr, 2) === peak;
-    free(D);
-    console.log(`${ok ? "PASS" : "FAIL"} session post_peak_grid_dirs`);
-    if (!ok) failures++;
+  free(P); free(N);
+
+  // Peak alignment: shift found on the low-passed response, applied to the raw one.
+  const n = 40, lp = [{ b0: 0.3, b1: 0.4, b2: 0.1, a1: -0.9, a2: 0.2 }];
+  const ir = new Float32Array(n * 2 * irLen);
+  for (let i = 0; i < ir.length; i++) ir[i] = rnd() * Math.exp(-(i % irLen) / 25);
+  const I = allocWrite(Float32Array, ir), L = allocWrite(Float64Array, new Float64Array([0.3, 0.4, 0.1, -0.9, 0.2]));
+  let ptr = ex.pairs_load(I.ptr, ir.length, 2, irLen, irLen, L.ptr, 1, 0, 0, 0, 0, 0);
+  free(I); free(L);
+  const resident = () => new Float32Array(ex.memory.buffer, ptr, n * 512).slice();
+  const refCells = new Float64Array(n * 512);
+  for (let m = 0; m < n; m++) {
+    const raw = [0, 1].map((c) => Float64Array.from(ir.subarray((m * 2 + c) * irLen, (m * 2 + c + 1) * irLen)));
+    const peak = Math.min(...raw.map((x) => { const y = sosFilterRef(x, lp); return y.indexOf(Math.max(...y)); }));
+    raw.forEach((x, c) => { for (let i = 0; i < irLen; i++) { const from = i - (58 - peak); if (from >= 0 && from < irLen) refCells[(m * 2 + c) * 256 + i] = x[from]; } });
   }
+  check("pairs_load", resident(), refCells, -120);
 
-  // compute_pairs
-  const meta = new Float32Array([12, 30, 1, 1.0, 12, 90, 1, 0.5]);
-  const MA = allocWrite(Float32Array, meta);
-  const PO = allocOut(Float32Array, 2 * 2 * crop);
-  ex.compute_pairs(MA.ptr, 2, 0.37, PO.ptr, crop);
-  const gotPairs = PO.read().slice(); free(MA); free(PO);
-  const refPairs = [];
-  itemIdx.forEach((azIdx, it) => {
-    const cl = gotFir.subarray(azIdx * 512, azIdx * 512 + 256);
-    const cr = gotFir.subarray(azIdx * 512 + 256, azIdx * 512 + 512);
-    const pair = refPair(azIdx, cl, cr);
-    const g = 0.37 * [1.0, 0.5][it];
-    refPairs.push(...pair.map(seg => seg.map(v => v * g)));
-  });
-  const refPairsFlat = new Float64Array(refPairs.flatMap(a => [...a]));
-  check("session compute_pairs", gotPairs, refPairsFlat, -85);
+  const weight = Int32Array.from({ length: n }, (_, i) => 1 + (i % 3));
+  const W = allocWrite(Int32Array, weight), O = allocOut(Float32Array, 32769);
+  ex.pairs_db_sum(W.ptr, n, O.ptr);
+  const refSum = new Float64Array(32769);
+  for (let c = 0; c < 2 * n; c++) rfftMagRef(refCells.subarray(c * 256, c * 256 + 256), 65536).forEach((v, b) => { refSum[b] += weight[c >> 1] * 20 * Math.log10(Math.max(v, 1e-12)); });
+  check("pairs_db_sum (dB)", O.read().slice(), refSum, -110);
+  free(W); free(O);
 
+  const fir = Float32Array.from({ length: 256 }, (_, i) => rnd() * Math.exp(-i / 40) * 0.05);
+  const hp = [{ b0: 0.98, b1: -1.96, b2: 0.98, a1: -1.95, a2: 0.96 }];
+  const F = allocWrite(Float32Array, fir), H = allocWrite(Float64Array, new Float64Array([0.98, -1.96, 0.98, -1.95, 0.96]));
+  ptr = ex.pairs_finish(F.ptr, 256, H.ptr, 1, 0);
+  free(F); free(H);
+  const plan = convolveFftPlanRef(Float64Array.from(fir), 512);
+  const refDone = new Float64Array(n * 512);
+  for (let c = 0; c < 2 * n; c++) refDone.set(sosFilterRef(convolveFftPlannedRef(refCells.subarray(c * 256, c * 256 + 256), plan).slice(0, 256), hp), c * 256);
+  check("pairs_finish", resident(), refDone, -100);
+}
+
+// ---------- Synthesis engine (engine.rs, cells.rs) ----------
+{
+  const nfft = 65536, crop = 3000, dirs = [[12, 6], [12, 66], [3, 0], [20, 41], [12, 5]];
+  const sosRef = (cutoff, order, high) => {
+    const p = allocOut(Float64Array, 40), n = ex.butterworth_sos(cutoff, 44100, order, high, p.ptr);
+    const flat = p.read().slice(0, n * 5); free(p);
+    return { flat, sections: Array.from({ length: n }, (_, i) => ({ b0: flat[i * 5], b1: flat[i * 5 + 1], b2: flat[i * 5 + 2], a1: flat[i * 5 + 3], a2: flat[i * 5 + 4] })) };
+  };
+  const grid = new Float32Array(3600 * 256), group = Uint8Array.from({ length: 72 }, (_, a) => (a < 36 ? 0 : 1));
+  for (let i = 0; i < grid.length; i++) grid[i] = (rnd() - 0.5) * Math.exp(-(i % 256) / 30);
+  const room = new Float32Array(4 * nfft);
+  for (let i = 0; i < room.length; i++) room[i] = i % nfft < 9000 ? 0.1 * (rnd() - 0.5) * Math.exp(-(i % nfft) / 2500) : 0;
+  const sub = new Float32Array(2 * nfft);
+  for (let i = 0; i < 6000; i++) sub[i] = sub[nfft + i] = Math.sin(i * 0.01) * Math.exp(-i / 1200);
+  const fade = new Float64Array(nfft).fill(1), eq = Float32Array.from({ length: 700 }, (_, i) => (rnd() - 0.5) * Math.exp(-i / 40));
+  const biquad = [0.9, 0.1, 0.0, -0.2, 0.05];
+  const held = (Type, arr) => allocWrite(Type, arr);
+  const G = held(Uint8Array, group), D = held(Int32Array, Int32Array.from(dirs.flat())), FA = held(Float64Array, fade), SU = held(Float32Array, sub);
+  const EQ = held(Float32Array, eq), LG = held(Float64Array, new Float64Array(biquad)), OUT = allocOut(Float64Array, 2);
+  const all = held(Int32Array, Int32Array.from({ length: 3600 }, (_, i) => (i & 1 ? (i >> 1) % 72 : Math.floor((i >> 1) / 72))));
+  for (const [name, order, fb, mirror] of [["zero-phase", 4, 1, 0], ["causal, odd order", 5, 0, 0], ["mirrored", 4, 1, 1], ["no sub", 0, 0, 0]]) {
+    const lp = order ? sosRef(100, order, 0) : { flat: [], sections: [] }, hp = order ? sosRef(100, order, 1) : { flat: [], sections: [] };
+    let p = ex.engine_grid_ptr();
+    new Float32Array(ex.memory.buffer, p, grid.length).set(grid);
+    p = ex.engine_room_ptr(2, nfft, G.ptr, 0.5);
+    new Float32Array(ex.memory.buffer, p, room.length).set(room);
+    new Float32Array(ex.memory.buffer, ex.engine_sample_ptr(), nfft).set(room.subarray(0, nfft).map((v) => v * 0.5));
+    const S = held(Float64Array, Float64Array.from([...lp.flat, ...lp.flat, ...hp.flat])), ns = lp.sections.length;
+    ex.engine_prepare(-1.5, mirror, order ? SU.ptr : 0, FA.ptr, S.ptr, ns, ns, ns, fb, 100, -90, 1 << 12, OUT.ptr);
+    free(S);
+    const level = OUT.read()[0];
+    const subOut = order ? new Float32Array(ex.memory.buffer, ex.engine_ptr(2), 2 * nfft).slice() : new Float32Array(2 * nfft);
+    const cellOf = (ei, az, ear) => {
+      const [a, e] = mirror && az <= 36 ? (az % 36 === 0 ? [az, 1] : [72 - az, 1 - ear]) : [az, ear];
+      return grid.subarray(((ei * 72 + a) * 2 + e) * 256, ((ei * 72 + a) * 2 + e) * 256 + 256);
+    };
+    // One direction and ear before the EQ, in double precision.
+    const input = (ei, az, ear) => {
+      const cell = new Float64Array(nfft);
+      cellOf(ei, az, ear).forEach((v, i) => { cell[i] = (v * -1.5) / level; });
+      const x = !order ? cell : fb ? sosFiltfiltRef(cell, hp.sections) : sosFilterRef(cell, hp.sections);
+      const base = (group[az] * 2 + ear) * nfft;
+      return Float64Array.from(x, (v, i) => v + (room[base + i] * 0.5) / level + subOut[ear * nfft + i]);
+    };
+    // Level: mean magnitude of the reference direction over 50-180 Hz.
+    const ref = new Float64Array(nfft);
+    for (let i = 0; i < nfft; i++) ref[i] = room[i] * 0.5 - 1.5 * (i < 256 ? cellOf(12, 6, 0)[i] : 0);
+    const b0 = Math.trunc((50 * nfft) / 44100), b1 = Math.trunc((180 * nfft) / 44100);
+    const refLevel = rfftMagRef(ref, nfft).slice(b0, b1).reduce((a, b) => a + b, 0) / (b1 - b0);
+    passed(Math.abs(level / refLevel - 1) < 1e-6, `engine_prepare level (${name})`);
+
+    ex.eq_finish(EQ.ptr, eq.length, 0, 0);
+    const plan = convolveFftPlanRef(Float64Array.from(eq), 8192);
+    const inputs = dirs.flatMap(([ei, az]) => [input(ei, az, 0), input(ei, az, 1)]);
+    const refOut = inputs.flatMap((x) => {
+      const y = new Float32Array(crop);
+      applyBiquadRef(convolveFftPlannedRef(x.subarray(0, crop), plan).subarray(0, crop), y, { b0: 0.9, b1: 0.1, b2: 0, a1: -0.2, a2: 0.05 });
+      return [...y];
+    });
+    ex.engine_render(D.ptr, dirs.length, crop, LG.ptr, 5);
+    check(`engine_render (${name})`, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), refOut.length).slice(), refOut, -100);
+    // The scan must find the peak of rendering every direction.
+    const brute = ex.engine_render(all.ptr, 1800, crop, LG.ptr, 5), scan = ex.engine_peak(all.ptr, 1800, crop, LG.ptr, 5, 0);
+    passed(Math.abs(scan / brute - 1) < 2e-6, `engine_peak (${name}): ${scan} vs ${brute}`);
+
+    // Calibration sum over the same directions.
+    const nb = ex.engine_modes(0), stride = 256 + nb;
+    const cells = new Float32Array(ex.memory.buffer, ex.engine_ptr(0), 3600 * stride);
+    const picked = Float32Array.from(dirs.flatMap(([ei, az]) => [...cells.subarray((ei * 72 + az) * 2 * stride, (ei * 72 + az + 1) * 2 * stride)]));
+    const bases = new Float32Array(ex.memory.buffer, ex.engine_ptr(1), 4 * nfft).slice();
+    const C = held(Float32Array, picked), CH = held(Int32Array, Int32Array.from(dirs.flatMap(([, az]) => [group[az] * 2, group[az] * 2 + 1])));
+    const B = held(Float32Array, bases), HP = held(Float64Array, Float64Array.from([...hp.flat, 0])), DB = allocOut(Float32Array, 32769);
+    ex.df_sum(C.ptr, picked.length, ex.engine_scale(), CH.ptr, dirs.length * 2, B.ptr, 4, HP.ptr, hp.sections.length, fb, DB.ptr);
+    const refDb = new Float64Array(32769);
+    for (const x of inputs) rfftMagRef(x, nfft).forEach((v, b) => { refDb[b] += 20 * Math.log10(Math.max(v, 1e-12)); });
+    check(`df_sum (${name}, dB)`, DB.read().slice(), refDb, -100);
+    [C, CH, B, HP, DB].forEach(free);
+  }
+  [G, D, FA, SU, EQ, LG, OUT, all].forEach(free);
+}
+
+// ---------- Resident session ----------
+{
   // gaussian chunk via resident smooth
   const smData = new Float32Array(4096); for (let i = 0; i < smData.length; i++) smData[i] = Math.sin(i * 0.02) + rnd() * 0.1;
   const SMA = allocWrite(Float32Array, smData);
@@ -943,69 +922,6 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
     }
     check("session ctf_db_sum_dirs", gotC, refSum, -80);
   }
-
-  // df_calib_range partial tile (ei=12, az 10..20) vs JS oracle (no divide)
-  {
-    const RO = allocOut(Float32Array, 32769);
-    ex.df_calib_range(12, 10, 20, RO.ptr);
-    const gotR = RO.read().slice(); free(RO);
-    const refPart = new Float64Array(32769);
-    for (let az = 10; az < 20; az++) for (let ear = 0; ear < 2; ear++) {
-      const seg = refAfterFir.subarray((az * 2 + ear) * 256, (az * 2 + ear) * 256 + 256);
-      const sig = new Float64Array(65536); sig.set(seg);
-      for (let i = 0; i < sig.length; i++) sig[i] *= 0.5;
-      const mag = rfftMagRef(sig, 65536);
-      for (let b = 0; b < 32769; b++) refPart[b] += 20 * Math.log10(Math.max(mag[b], 1e-12));
-    }
-    check("session df_calib_range tile", gotR, refPart, -80);
-    // df_calib_sum = the same tile accumulated over several elevations.
-    {
-      const E = allocWrite(Int32Array, new Int32Array([12, 12, 12, 12, 12]));
-      const SO = allocOut(Float32Array, 32769);
-      ex.df_calib_sum(E.ptr, 5, 10, 20, SO.ptr);
-      check("session df_calib_sum", SO.read().slice(), refPart.map((v) => v * 5), -80);
-      free(E); free(SO);
-    }
-  }
-
-  // Sharded SOFA init: positions -> nearest_rows -> subset upload must
-  // reproduce the full-upload grid for ei=12 exactly.
-  {
-    ex.init();
-    const P2 = allocWrite(Float32Array, positions);
-    const S2 = allocWrite(Float64Array, identSos);
-    ex.sofa_init_positions(fs, nMeas, 2, irLen, P2.ptr, positions.length, Math.min(256, irLen), S2.ptr, 1, 0, 0, 0);
-    free(P2); free(S2);
-    const NR = allocOut(Int32Array, 72);
-    ex.sofa_nearest_rows(E.ptr, 1, NR.ptr);
-    const near2 = NR.read(Int32Array).slice(); free(NR);
-    let nearOk2 = true;
-    for (let az = 0; az < 72; az++) if (near2[az] !== refNearest[az]) nearOk2 = false;
-    console.log(`${nearOk2 ? "PASS" : "FAIL"} sharded sofa_nearest_rows ei=12`);
-    if (!nearOk2) failures++;
-    const uniq = [...new Set(near2)].sort((a, b) => a - b);
-    const remap = Int32Array.from(uniq);
-    const subset = new Float32Array(uniq.length * 2 * irLen);
-    uniq.forEach((gidx, li) => {
-      for (let c = 0; c < 2; c++) {
-        const base = (gidx * 2 + c) * irLen;
-        subset.set(irFlat.subarray(base, base + irLen), (li * 2 + c) * irLen);
-      }
-    });
-    const SA = allocWrite(Float32Array, subset);
-    const RA = allocWrite(Int32Array, remap);
-    ex.sofa_set_ir_subset(SA.ptr, subset.length, RA.ptr, remap.length);
-    free(SA); free(RA);
-    const N2 = allocOut(Int32Array, 72);
-    ex.build_rows(E.ptr, 1, N2.ptr);
-    free(N2);
-    const C3 = allocOut(Float32Array, 72 * 512);
-    ex.collect_rows(E.ptr, 1, C3.ptr);
-    const gotGrid = C3.read().slice(); free(C3);
-    check("sharded build_rows grid (ei=12)", gotGrid, refFlat, -120);
-    console.log(`  sharded subset: ${uniq.length}/${nMeas} measurements retained`);
-  }
-  free(E);
 }
 
 // ---------- analyzer kernels (js/dsp-utilities.js evaluators, js/brir-fft-and-parsers.js prep/telemetry) ----------

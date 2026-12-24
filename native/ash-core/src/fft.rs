@@ -157,75 +157,6 @@ impl Pruned256To65536 {
         crate::dsp::accum_spec_pow_db(&self.work[..128], &mut sum_db_t[off..off + 128]);
     }
 
-    /// Accumulate `10 * log10(max(|X[k] + room_t[k]|^2, 1e-24))` where
-    /// `room_t` is pre-transposed into the exact same 32769-element layout
-    /// (with conjugate already applied to the q=128..256 halves!).
-    pub fn accum_add_pow_db_transposed(
-        &mut self,
-        x: &[f32],
-        room_t: &[Complex<f32>; 32769],
-        sum_db_t: &mut [f64; 32769],
-    ) {
-        let mut x256 = [0.0f32; 256];
-        let m = x.len().min(256);
-        x256[..m].copy_from_slice(&x[..m]);
-
-        // r = 0
-        self.r_in.copy_from_slice(&x256);
-        let _ = self
-            .rfft256
-            .process_with_scratch(&mut self.r_in, &mut self.r_out, &mut self.r_scratch);
-        crate::dsp::accum_spec_add_pow_db(&self.r_out, &room_t[0..129], &mut sum_db_t[0..129]);
-
-        // r = 1..128
-        for r in 1..128usize {
-            self.prepare_row(&x256, r - 1);
-            self.fft256
-                .process_with_scratch(&mut self.work, &mut self.scratch);
-            let off = 129 + (r - 1) * 256;
-            crate::dsp::accum_spec_add_pow_db(
-                &self.work,
-                &room_t[off..off + 256],
-                &mut sum_db_t[off..off + 256],
-            );
-        }
-
-        // r = 128
-        self.prepare_row(&x256, 127);
-        self.fft256
-            .process_with_scratch(&mut self.work, &mut self.scratch);
-        let off = 129 + 127 * 256;
-        crate::dsp::accum_spec_add_pow_db(
-            &self.work[..128],
-            &room_t[off..off + 128],
-            &mut sum_db_t[off..off + 128],
-        );
-    }
-
-    /// Transpose a linear half-spectrum `spec[0..32769]` into the pruned layout
-    /// (conjugating the q=128..256 slots so `|Y[q] + conj(room[k'])|^2 == |conj(Y[q]) + room[k']|^2`).
-    pub fn transpose_room_spec(spec: &[Complex<f32>]) -> Box<[Complex<f32>; 32769]> {
-        let mut out = vec![Complex::new(0.0, 0.0); 32769];
-        for q in 0..=128usize {
-            out[q] = spec[256 * q];
-        }
-        for r in 1..128usize {
-            let off = 129 + (r - 1) * 256;
-            for q in 0..128usize {
-                out[off + q] = spec[256 * q + r];
-            }
-            for q in 128..256usize {
-                let k = 256 * (255 - q) + (256 - r);
-                out[off + q] = spec[k].conj();
-            }
-        }
-        let off = 129 + 127 * 256;
-        for q in 0..128usize {
-            out[off + q] = spec[256 * q + 128];
-        }
-        out.into_boxed_slice().try_into().unwrap()
-    }
-
     /// Untranspose `sum_db_t` back into linear bin order `0..32769`, optionally
     /// dividing by `denom` and writing to `out: &mut [f32]`.
     pub fn untranspose_db(sum_db_t: &[f64; 32769], inv_denom: f64, out: &mut [f32]) {
@@ -344,31 +275,6 @@ impl FftCache {
         let planner = &mut self.c_planner;
         self.rfft64k
             .get_or_insert_with(|| Box::new(crate::rfft64k::Rfft64k::new(planner)))
-    }
-
-    /// Accumulate the 65536-point spectrum of `x` (plus `room`, if any) as dB
-    /// power into `sum_db[0..=32768]`. `spec` is scratch for the scalar build.
-    pub fn accum_rfft64k_pow_db(
-        &mut self,
-        x: &[f32],
-        room: Option<&[Complex<f32>]>,
-        spec: &mut Vec<Complex<f32>>,
-        sum_db: &mut [f64],
-    ) {
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        {
-            let _ = spec;
-            self.rfft64k().accum_pow_db(x, room, sum_db);
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        {
-            spec.resize(32769, Complex::new(0.0, 0.0));
-            self.rfft_c(x, 65536, spec);
-            match room {
-                Some(r) => crate::dsp::accum_spec_add_pow_db(spec, r, sum_db),
-                None => crate::dsp::accum_spec_pow_db(spec, sum_db),
-            }
-        }
     }
 
     /// In-place split-complex FFT (compatible with FFI `fft_forward`).

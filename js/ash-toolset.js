@@ -1422,16 +1422,19 @@
     // The grid depends only on the dataset and these options; callers get
     // their own copy to scale/mirror in place.
     async function buildAshHrirGridDataset(src, opts) {
+      const { flat, ...rest } = await ashHrirGridFlat(src, opts);
+      return { ...rest, grid: ashGridFromFlat(flat.slice()) };
+    }
+    // Same, as the cached (read-only) `flat` [elev][azim][ear][256].
+    // `opts.workerSession` may be a function; it is called only on a miss.
+    async function ashHrirGridFlat(src, opts) {
       const key = JSON.stringify([opts.dirFixUi, Boolean(opts.preprocessed),
         opts.lfSuppression ? [opts.suppCutoffHz, Boolean(opts.suppZeroPhase)] : null]);
-      let entry = ashGridCache;
-      if (!entry || entry.src !== src || entry.key !== key) {
-        entry = { src, key, built: await buildAshHrirGridFromSofa(src, opts) };
-        ashGridCache = entry;
+      if (!ashGridCache || ashGridCache.src !== src || ashGridCache.key !== key) {
+        ashGridCache = { src, key, built: await buildAshHrirGridFromSofa(src, opts) };
       }
-      return { ...entry.built, grid: ashGridFromFlat(entry.built.grid._flat.slice()) };
+      return ashGridCache.built;
     }
-
     async function buildAshHrirGridFromSofa(src, opts) {
       // Released listener IRs (idle-memory lifecycle) reload on demand from
       // the parsed IDB cache / persisted user blob before staging.
@@ -1444,10 +1447,11 @@
       if (!src || !src.irFlat) throw new Error("listener IR unavailable (released and reload failed)");
       // ash-core WASM is mandatory (no JS fallback): the worker session
       // builds the grid; any failure aborts generation via the js/ash-synthesis.js catch.
-      if (!opts.workerSession || opts.workerSession.failed || typeof buildAshHrirGridDatasetWorker !== "function") {
+      const session = typeof opts.workerSession === "function" ? opts.workerSession() : opts.workerSession;
+      if (!session || session.failed || typeof buildAshHrirGridDatasetWorker !== "function") {
         throw new Error("ASH WASM worker session unavailable (ash-core required)");
       }
-      return await buildAshHrirGridDatasetWorker(src, opts, opts.workerSession);
+      return await buildAshHrirGridDatasetWorker(src, opts, session);
     }
 
     // Upstream adjust_ctf_based_on_directions: adjustment = (all-direction

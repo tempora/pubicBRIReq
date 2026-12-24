@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use rustfft::{Fft, FftPlanner};
 
-use crate::dsp::{fast_pow_to_db_f32, fast_pow_to_db_v128};
 use crate::fft::Complex;
 
 pub const N: usize = 65536;
@@ -387,52 +386,4 @@ impl Rfft64k {
         spec[M / 2] = self.center();
     }
 
-    /// Accumulate `10*log10(max(|X[k] + room[k]|^2, 1e-24))` into `sum_db`
-    /// without materializing the spectrum.
-    pub fn accum_pow_db(&mut self, x: &[f32], room: Option<&[Complex<f32>]>, sum_db: &mut [f64]) {
-        let sum = &mut sum_db[..M + 1];
-        let room = room.map(|r| &r[..M + 1]);
-        unsafe { self.transform(x) };
-        let mut one = |b: usize, c: Complex<f32>| {
-            let c = match room {
-                Some(r) => c + r[b],
-                None => c,
-            };
-            sum[b] += fast_pow_to_db_f32(c.re * c.re + c.im * c.im) as f64;
-        };
-        for k in 0..4 {
-            let (a, b) = self.post1(k);
-            one(k, a);
-            one(M - k, b);
-        }
-        one(M / 2, self.center());
-        unsafe {
-            let sp = sum.as_mut_ptr();
-            let add = |p: *mut f64, db: v128| {
-                let p = p as *mut v128;
-                let hi = u32x4_shuffle::<2, 3, 2, 3>(db, db);
-                v128_store(p, f64x2_add(v128_load(p), f64x2_promote_low_f32x4(db)));
-                v128_store(p.add(1), f64x2_add(v128_load(p.add(1)), f64x2_promote_low_f32x4(hi)));
-            };
-            let pow = |re: v128, im: v128| f32x4_add(f32x4_mul(re, re), f32x4_mul(im, im));
-            for k in (4..M / 2).step_by(4) {
-                let [mut ar, mut ai, mut br, mut bi] = self.post4(k);
-                let r = M - k - 3;
-                if let Some(room) = room {
-                    let rp = room.as_ptr() as *const f32;
-                    let a0 = v128_load(rp.add(2 * k) as *const v128);
-                    let a1 = v128_load(rp.add(2 * k + 4) as *const v128);
-                    let b0 = v128_load(rp.add(2 * r) as *const v128);
-                    let b1 = v128_load(rp.add(2 * r + 4) as *const v128);
-                    ar = f32x4_add(ar, u32x4_shuffle::<0, 2, 4, 6>(a0, a1));
-                    ai = f32x4_add(ai, u32x4_shuffle::<1, 3, 5, 7>(a0, a1));
-                    br = f32x4_add(br, u32x4_shuffle::<6, 4, 2, 0>(b0, b1));
-                    bi = f32x4_add(bi, u32x4_shuffle::<7, 5, 3, 1>(b0, b1));
-                }
-                add(sp.add(k), fast_pow_to_db_v128(pow(ar, ai)));
-                let db = fast_pow_to_db_v128(pow(br, bi));
-                add(sp.add(r), u32x4_shuffle::<3, 2, 1, 0>(db, db));
-            }
-        }
-    }
 }

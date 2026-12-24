@@ -4,7 +4,8 @@
 //! Bins k = 256 q + r are computed as 256-point FFTs over q for each r in
 //! 0..=128 (conjugate symmetry covers the rest). Four r are processed per
 //! vector in split re/im form, and all signals are run through one group of
-//! four r before moving on, so everything a group touches stays in L1/L2.
+//! four r before moving on. The offset r is part of the FFT's own twiddles,
+//! which leaves one work buffer and one table per group, both in L1.
 
 use core::arch::wasm32::*;
 
@@ -21,14 +22,17 @@ const LF_Q: usize = 16;
 /// Split-complex spectrum in `[group][q]` order, 4 r per vector.
 pub type Spec = Vec<[v128; 2]>;
 
+type C = [v128; 2];
+
 pub struct DfSoa {
-    /// `W_65536^(n r)`, `[group][n]`.
-    tw: Vec<[v128; 2]>,
-    /// `W_256^r` per group (samples 256..512 fold onto 0..256).
-    fold: Vec<[v128; 2]>,
-    /// Splatted inner twiddles `W_256^k`.
-    w256: Vec<[v128; 2]>,
+    /// Per group: 1 = weight of samples 256..512, 2..=4 = first stage, then
+    /// three factors per butterfly column of the 16-, 64- and 256-point
+    /// stages. `[group][TW]`.
+    tw: Vec<C>,
+    /// Input offset of each first-stage butterfly.
+    leaf: [u8; 64],
 }
+const TW: usize = 4 + 3 * (4 + 16 + 64);
 
 /// One input signal: body samples, room spectrum and remainder coefficients.
 pub struct Item<'a> {
@@ -78,82 +82,112 @@ fn bf4(v: [[v128; 2]; 4]) -> [[v128; 2]; 4] {
     [add(a, c), bm, sub(a, c), bp]
 }
 
-impl DfSoa {
-    pub fn new() -> DfSoa {
-        let mut tw = Vec::with_capacity(GROUPS * 256);
-        let mut fold = Vec::with_capacity(GROUPS);
-        for g in 0..GROUPS {
-            fold.push(lanes(|l| cis(4 * g + l, 256)));
-            for n in 0..256 {
-                tw.push(lanes(|l| cis(n * (4 * g + l), N)));
-            }
+/// Radix-4 stage in place: combines four `Q`-point blocks at a time. Plain
+/// pointers with constant offsets, so that V8 folds them into the loads.
+///
+/// SAFETY: `out` points to 256 and `t` to 3 `Q` complex values.
+#[inline(always)]
+unsafe fn stage<const Q: usize>(out: *mut v128, t: *const v128) {
+    let mut block = out;
+    let end = out.wrapping_add(512);
+    while block < end {
+        let (mut p, mut t) = (block, t);
+        let row = block.wrapping_add(2 * Q);
+        while p < row {
+            let tw = |i: usize, p: *mut v128| -> C {
+                let (x, w) = ([*p, *p.add(1)], [*t.add(2 * i), *t.add(2 * i + 1)]);
+                mul(x, w)
+            };
+            let (p1, p2, p3) = (p.add(2 * Q), p.add(4 * Q), p.add(6 * Q));
+            let v0 = [*p, *p.add(1)];
+            let v2 = tw(1, p2);
+            let (a, b) = (add(v0, v2), sub(v0, v2));
+            let (v1, v3) = (tw(0, p1), tw(2, p3));
+            let (c, d) = (add(v1, v3), sub(v1, v3));
+            *p = f32x4_add(a[0], c[0]);
+            *p.add(1) = f32x4_add(a[1], c[1]);
+            *p2 = f32x4_sub(a[0], c[0]);
+            *p2.add(1) = f32x4_sub(a[1], c[1]);
+            *p1 = f32x4_add(b[0], d[1]);
+            *p1.add(1) = f32x4_sub(b[1], d[0]);
+            *p3 = f32x4_sub(b[0], d[1]);
+            *p3.add(1) = f32x4_add(b[1], d[0]);
+            p = p.add(2);
+            t = t.add(6);
         }
-        let w256 = (0..256)
-            .map(|k| {
-                let c = cis(k, 256);
-                [f32x4_splat(c.0), f32x4_splat(c.1)]
-            })
-            .collect();
-        DfSoa { tw, fold, w256 }
+        block = block.wrapping_add(8 * Q);
     }
+}
 
-    /// Stockham stage: `src` sub-transforms of length `ns` -> `4 ns`.
-    #[inline(always)]
-    fn stage(&self, src: &[[v128; 2]; 256], dst: &mut [[v128; 2]; 256], ns: usize) {
-        let step = 64 / ns;
-        for m in 0..ns {
-            let (w1, w2, w3) = (self.w256[m * step], self.w256[2 * m * step], self.w256[3 * m * step]);
-            for b in 0..step {
-                let j = b * ns + m;
-                let o = b * 4 * ns + m;
-                // SAFETY: j < 64 and o + 3 ns < 256 for ns in {4, 16, 64}.
-                unsafe {
-                    let s = |i: usize| *src.get_unchecked(i);
-                    let v = bf4([s(j), mul(s(j + 64), w1), mul(s(j + 128), w2), mul(s(j + 192), w3)]);
-                    for (i, v) in v.into_iter().enumerate() {
-                        *dst.get_unchecked_mut(o + i * ns) = v;
-                    }
+impl Default for DfSoa {
+    fn default() -> DfSoa {
+        let mut tw = Vec::with_capacity(GROUPS * TW);
+        for g in 0..GROUPS {
+            let r = |l: usize| 4 * g + l;
+            tw.push(lanes(|l| cis(r(l), 256)));
+            tw.extend((1..4).map(|p| lanes(|l| cis(p * r(l), 1024))));
+            for len in [16, 64, 256] {
+                for q in 0..len / 4 {
+                    tw.extend((1..4).map(|p| lanes(|l| cis(p * (256 * q + r(l)), 256 * len))));
                 }
             }
         }
+        let leaf = std::array::from_fn(|b| ((b >> 4) | (b & 12) | (b & 3) << 4) as u8);
+        DfSoa { tw, leaf }
     }
+}
 
+impl DfSoa {
     /// Bins `256 q + r` for the four r of `group`, q = 0..256, into `out`.
     #[inline(always)]
-    fn transform(&self, x: &[f32], group: usize, tmp: &mut [[v128; 2]; 256], out: &mut [[v128; 2]; 256]) {
-        let tw = &self.tw[group * 256..][..256];
-        let fold = self.fold[group];
-        let (x0, x1) = x.split_at(256);
-        let input = |n: usize| -> [v128; 2] {
-            let a = f32x4_splat(x0[n]);
-            if x1.is_empty() {
-                return [f32x4_mul(a, tw[n][0]), f32x4_mul(a, tw[n][1])];
+    fn transform<const LONG: bool>(&self, x: &[f32], group: usize, out: &mut [C; 256]) {
+        assert!(x.len() == if LONG { 512 } else { 256 });
+        let tw: &[C; TW] = self.tw[group * TW..].first_chunk().unwrap();
+        let x = x.as_ptr();
+        let out = out.as_mut_ptr();
+        // SAFETY: input indices are < 256 (+ 256 if LONG); output indices are
+        // block + column + 3 * len / 4 < 256; tw indices < TW by construction.
+        unsafe {
+            for (b, &n) in self.leaf.iter().enumerate() {
+                let input = |p: usize| -> C {
+                    let n = n as usize + 64 * p;
+                    let a = v128_load32_splat(x.add(n).cast());
+                    let t = tw.get_unchecked(p);
+                    if !LONG {
+                        return if p == 0 { [a, f32x4_splat(0.0)] } else { [f32x4_mul(a, t[0]), f32x4_mul(a, t[1])] };
+                    }
+                    let c = v128_load32_splat(x.add(n + 256).cast());
+                    let v = [f32x4_add(a, f32x4_mul(c, tw[0][0])), f32x4_mul(c, tw[0][1])];
+                    if p == 0 { v } else { mul(v, *t) }
+                };
+                let v = bf4([input(0), input(1), input(2), input(3)]);
+                for (i, v) in v.into_iter().enumerate() {
+                    *out.add(4 * b + i) = v;
+                }
             }
-            let b = f32x4_splat(x1[n]);
-            mul([f32x4_add(a, f32x4_mul(b, fold[0])), f32x4_mul(b, fold[1])], tw[n])
-        };
-        for j in 0..64 {
-            let v = bf4([input(j), input(j + 64), input(j + 128), input(j + 192)]);
-            tmp[4 * j..4 * j + 4].copy_from_slice(&v);
+            let t = tw.as_ptr().add(4).cast::<v128>();
+            let out = out.cast::<v128>();
+            stage::<4>(out, t);
+            stage::<16>(out, t.add(6 * 4));
+            stage::<64>(out, t.add(6 * (4 + 16)));
         }
-        self.stage(tmp, out, 4);
-        self.stage(out, tmp, 16);
-        self.stage(tmp, out, 64);
     }
 
     /// Sum over `items` of `10 log10 max(|X + room|^2, 1e-24)`, per bin, into
     /// `out[0..=32768]`. `lf`: remainder spectra from `lf_basis` (`[group]`).
     pub fn accumulate(&self, items: &[Item], lf: &[Vec<[v128; 2]>], out: &mut [f32]) {
         let zero = f32x4_splat(0.0);
-        let mut tmp = [[zero; 2]; 256];
         let mut spec = [[zero; 2]; 256];
         for g in 0..GROUPS {
             // Sum of logs = log of the product: multiply mantissas, add
             // exponents, and take one logarithm per bin at the end.
-            let mut mant = [f32x4_splat(1.0); 256];
-            let mut expo = [zero; 256];
+            let mut acc = [[f32x4_splat(1.0), zero]; 256];
             for (n, it) in items.iter().enumerate() {
-                self.transform(it.x, g, &mut tmp, &mut spec);
+                if it.x.len() == 512 {
+                    self.transform::<true>(it.x, g, &mut spec);
+                } else {
+                    self.transform::<false>(it.x, g, &mut spec);
+                }
                 for (b, &c) in it.coef.iter().enumerate() {
                     let c = f32x4_splat(c);
                     let basis = &lf[b][g * 2 * LF_Q..][..2 * LF_Q];
@@ -165,28 +199,35 @@ impl DfSoa {
                         ];
                     }
                 }
-                let room = it.room.map(|r| &r[g * 256..][..256]);
-                if let Some(room) = room {
-                    for (v, r) in spec.iter_mut().zip(room) {
-                        *v = add(*v, *r);
+                // The floor only matters for empty spectra; adding it is
+                // cheaper than a max, which LLVM lowers to a compare and blend.
+                let floor = f32x4_splat(1e-24);
+                let mantissa = i32x4_splat(0x007f_ffff);
+                let one = f32x4_splat(1.0);
+                let mut power = |q: usize, v: C| {
+                    let p = f32x4_add(f32x4_add(f32x4_mul(v[0], v[0]), f32x4_mul(v[1], v[1])), floor);
+                    let a = &mut acc[q];
+                    a[1] = i32x4_add(a[1], u32x4_shr(p, 23));
+                    a[0] = f32x4_mul(a[0], v128_or(v128_and(p, mantissa), one));
+                };
+                match it.room.map(|r| &r[g * 256..][..256]) {
+                    Some(room) => {
+                        for (q, (v, r)) in spec.iter().zip(room).enumerate() {
+                            power(q, add(*v, *r));
+                        }
                     }
-                }
-                for ((v, m), e) in spec.iter().zip(&mut mant).zip(&mut expo) {
-                    let p = f32x4_add(f32x4_mul(v[0], v[0]), f32x4_mul(v[1], v[1]));
-                    let p = f32x4_pmax(p, f32x4_splat(1e-24));
-                    *e = i32x4_add(*e, u32x4_shr(p, 23));
-                    *m = f32x4_mul(*m, v128_or(v128_and(p, i32x4_splat(0x007f_ffff)), f32x4_splat(1.0)));
+                    None => spec.iter().enumerate().for_each(|(q, v)| power(q, *v)),
                 }
                 if n % 64 == 63 {
                     // Keep the mantissa product in range.
-                    for (m, e) in mant.iter_mut().zip(&mut expo) {
+                    for [m, e] in acc.iter_mut() {
                         *e = i32x4_add(*e, i32x4_sub(u32x4_shr(*m, 23), i32x4_splat(127)));
-                        *m = v128_or(v128_and(*m, i32x4_splat(0x007f_ffff)), f32x4_splat(1.0));
+                        *m = v128_or(v128_and(*m, mantissa), one);
                     }
                 }
             }
             let bias = i32x4_splat(127 * items.len() as i32);
-            for (q, (m, e)) in mant.iter().zip(&expo).enumerate() {
+            for (q, [m, e]) in acc.iter().enumerate() {
                 let e = f32x4_convert_i32x4(i32x4_sub(*e, bias));
                 let a = f32x4_add(f32x4_mul(e, f32x4_splat(3.010_3)), unsafe { fast_pow_to_db_v128(*m) });
                 let mut l = [0.0f32; 4];

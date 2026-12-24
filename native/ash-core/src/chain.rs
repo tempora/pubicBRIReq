@@ -1,16 +1,11 @@
-//! Main-thread synthesis chain: the four true-stereo channels from raw
-//! HRIR + room to export, and the EQ FIR design. State stays resident
-//! between the stages so nothing is copied back and forth.
-//!
-//! Arithmetic follows js/ash-synthesis.js (f64 sums and divisions, f32 at kernel
-//! boundaries). The EQ design stays in the log domain throughout instead of
+//! EQ FIR design. It stays in the log domain throughout instead of
 //! converting dB <-> magnitude between its smoothing steps.
 
 use std::collections::HashMap;
 
 use crate::dsp::*;
 use crate::fft::*;
-use crate::session::{Session, DF_HALF, HRIR};
+use crate::session::{Session, DF_HALF};
 use crate::spectrum::min_phase_from_ln;
 
 const DB_TO_LN: f64 = std::f64::consts::LN_10 / 20.0;
@@ -69,29 +64,32 @@ impl LogGrid {
                 .collect();
             let sum: f64 = k.iter().sum();
             let k: Vec<f32> = k.iter().map(|v| (v / sum) as f32).collect();
-            let len = next_pow2(n + 4 * radius);
+            let len = next_pow2(8 * radius).max(4096);
             (radius, ConvPlan::build(cache, &k, len))
         });
         let mut log = Vec::with_capacity(n);
         Self::lerp(&self.fwd, db, &mut log);
         let mut ext = Vec::new();
         gaussian_ext(&log, *radius, &mut ext);
-        let mut full = vec![0f32; plan.n];
-        cache.convolve_real_c(&ext, plan, &mut full);
+        // Overlap-save: `lead` samples per block repeat the previous one.
+        let lead = 2 * *radius;
+        let mut block = vec![0f32; plan.n];
+        for (i, out) in log.chunks_mut(plan.n - lead).enumerate() {
+            let from = i * (plan.n - lead);
+            cache.convolve_real_c(&ext[from..(from + plan.n).min(ext.len())], plan, &mut block);
+            out.copy_from_slice(&block[lead..lead + out.len()]);
+        }
         let dc = db[0];
-        Self::lerp(&self.inv, &full[2 * *radius..2 * *radius + n], db);
+        Self::lerp(&self.inv, &log, db);
         db[0] = dc;
     }
 }
 
 #[derive(Default)]
 pub struct Chain {
-    nfft: usize,
-    ts: [Vec<f32>; 4],
-    /// Aligned, low-passed, faded sub, `[2][nfft]`.
-    pub sub: Vec<f32>,
     pub eq: Vec<f32>,
-    eqd: [Vec<f32>; 4],
+    /// Rendered channels (engine.rs).
+    pub out: Vec<f32>,
     grid: Option<LogGrid>,
 }
 
@@ -105,120 +103,7 @@ pub struct EqParams {
     pub simple: bool,
 }
 
-pub struct LfDesign<'a> {
-    pub sub: &'a [f32],
-    pub align_lp: &'a [f64],
-    pub lp: &'a [f64],
-    pub hp: &'a [f64],
-    pub fb: bool,
-    pub fc: f64,
-}
-
-/// js/ash-toolset.js `getCropIndexRelativeAsh(|x| / (2 max|x|), db, 8000, 100)`.
-fn crop_index(x: &[f64], threshold_db: f64) -> usize {
-    let n = x.len();
-    let pk = x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let at = |i: usize| if pk > 0.0 { x[i].abs() / (pk * 2.0) } else { x[i].abs() };
-    let tail = 8000.min(n >> 1);
-    let head = 100.min(n.saturating_sub(1));
-    let valid = n - tail;
-    if valid == 0 || head >= valid {
-        return 0;
-    }
-    let peak = (head..valid).fold(0.0f64, |m, i| m.max(at(i)));
-    if peak <= 0.0 {
-        return 0;
-    }
-    let thr = peak * 10f64.powf(threshold_db.max(-140.0) / 20.0);
-    match (0..valid).rev().find(|&i| at(i) > thr) {
-        None => 0,
-        Some(i) if tail > 0 && i == valid - 1 => n - 1,
-        Some(i) => i,
-    }
-}
-
 impl Session {
-    /// Raw channels -> level division, sub alignment, LF stage, crop index.
-    /// `cells`: FL L/R, FR L/R, then the elev0/az30 LL reference; `room`: the
-    /// matching five channels (or empty). Returns (band level, crop index).
-    pub fn ts_stage(
-        &mut self,
-        cells: &[f32],
-        room: &[f32],
-        lf: Option<LfDesign>,
-        fade: &[f64],
-        nfft: usize,
-        crop_db: f64,
-    ) -> (f64, usize) {
-        let mut ch = std::mem::take(&mut self.chain);
-        ch.nfft = nfft;
-        let raw = |c: usize| -> Vec<f64> {
-            let mut v = vec![0.0f64; nfft];
-            for (d, &s) in v.iter_mut().zip(&cells[c * HRIR..(c + 1) * HRIR]) {
-                *d = s as f64;
-            }
-            if !room.is_empty() {
-                for (d, &s) in v.iter_mut().zip(&room[c * nfft..(c + 1) * nfft]) {
-                    *d += s as f64;
-                }
-            }
-            v
-        };
-        let mut sample = raw(4);
-        let sample32: Vec<f32> = sample.iter().map(|&v| v as f32).collect();
-
-        // Mean magnitude over 50-180 Hz.
-        let mut spec = vec![Complex::new(0.0f32, 0.0); nfft / 2 + 1];
-        self.fft_cache.rfft_c(&sample32, nfft, &mut spec);
-        let bin = |hz: f64| ((hz * nfft as f64 / 44100.0) as usize).min(spec.len());
-        let band = &spec[bin(50.0)..bin(180.0)];
-        let avg = if band.is_empty() {
-            0.0
-        } else {
-            band.iter().map(|c| (c.re * c.re + c.im * c.im).sqrt() as f64).sum::<f64>() / band.len() as f64
-        };
-        let div = if avg > 0.0 { avg } else { 1.0 };
-
-        for c in 0..4 {
-            ch.ts[c] = raw(c).iter().map(|v| (v / div) as f32).collect();
-        }
-        sample.iter_mut().for_each(|v| *v /= div);
-
-        let mut scratch = std::mem::take(&mut self.sos_scratch);
-        ch.sub.clear();
-        if let Some(lf) = lf {
-            let mut sub = vec![0f32; 2 * nfft];
-            self.align_sub_brir(lf.sub, &sample32, lf.align_lp, lf.fc, nfft, &mut sub);
-            {
-                let (l, r) = sub.split_at_mut(nfft);
-                sos_filter_pair_inplace(l, r, lf.lp, lf.fb, &mut scratch);
-            }
-            let sub64: Vec<f64> = sub.iter().enumerate().map(|(i, &v)| v as f64 * fade[i % nfft]).collect();
-            for pair in ch.ts.chunks_mut(2) {
-                let [l, r] = pair else { unreachable!() };
-                sos_filter_pair_inplace(l, r, lf.hp, lf.fb, &mut scratch);
-            }
-            let mut s32: Vec<f32> = sample.iter().map(|&v| v as f32).collect();
-            if lf.fb {
-                sos_filtfilt_inplace(&mut s32, lf.hp, &mut scratch);
-            } else {
-                sos_filter_inplace(&mut s32, lf.hp, None);
-            }
-            for ((d, &v), s) in sample.iter_mut().zip(&s32).zip(&sub64) {
-                *d = v as f64 + s;
-            }
-            for (c, ts) in ch.ts.iter_mut().enumerate() {
-                for (d, s) in ts.iter_mut().zip(&sub64[(c % 2) * nfft..]) {
-                    *d = (*d as f64 + s) as f32;
-                }
-            }
-            ch.sub.extend(sub64.iter().map(|&v| v as f32));
-        }
-        self.sos_scratch = scratch;
-        self.chain = ch;
-        (avg, crop_index(&sample, crop_db))
-    }
-
     /// DF average (dB) -> inverse calibration curve (dB), js/ash-synthesis.js stage order.
     pub fn eq_curve(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) -> Vec<f32> {
         let mut sorted = avg_db.to_vec();
@@ -272,38 +157,4 @@ impl Session {
         self.chain.eq = full;
     }
 
-    /// EQ (+ legacy biquads) on the cropped channels; channels whose `keep`
-    /// bit is clear are silenced. Returns their peak.
-    pub fn ts_apply_eq(&mut self, crop: usize, legacy: &[f64], keep: u32) -> f32 {
-        let mut ch = std::mem::take(&mut self.chain);
-        let n = next_pow2(crop + ch.eq.len().saturating_sub(1)).max(2);
-        let plan = ConvPlan::build(&mut self.fft_cache, &ch.eq, n);
-        let mut full = std::mem::take(&mut self.full_scratch);
-        full.resize(n, 0.0);
-        let mut peak = 0.0f32;
-        for c in 0..4 {
-            let out = &mut ch.eqd[c];
-            out.clear();
-            if keep >> c & 1 == 0 {
-                out.resize(crop, 0.0);
-                continue;
-            }
-            self.fft_cache.convolve_real_c(&ch.ts[c][..crop.min(ch.nfft)], &plan, &mut full);
-            out.extend_from_slice(&full[..crop]);
-            legacy_eq_inplace(out, legacy);
-            peak = peak.max(max_abs_f32(out));
-        }
-        self.full_scratch = full;
-        self.chain = ch;
-        peak
-    }
-
-    /// Scaled export channels, `[4][crop]`.
-    pub fn ts_export(&self, scale: &[f64], out: &mut [f32]) {
-        for (c, eqd) in self.chain.eqd.iter().enumerate() {
-            for (o, &v) in out[c * eqd.len()..].iter_mut().zip(eqd) {
-                *o = (v as f64 * scale[c]) as f32;
-            }
-        }
-    }
 }

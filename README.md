@@ -150,7 +150,7 @@ js/                 Classic scripts sharing one global scope (see AGENTS.md)
   ash-toolset.js / ash-catalog.js  ASH fetchers + built-in catalog snapshot
   ash-synthesis.js            ASH 4ch BRIR synthesis (upstream order) + WAV export
   ash-worker.js / ash-worker-pool.js  Worker synthesis (pooled ash-core WASM)
-  ash-webgpu.js                  Optional WebGPU calibration + export peak (WASM fallback)
+  ash-webgpu.js                  Optional WebGPU calibration (WASM fallback)
   live-routing.js             Live input, output sink recovery, details/power
   briq-worklet.js             briq WASM engine bridge (native/briq, vendor/briq/)
   briq-program.js           Chain document -> briq program compiler
