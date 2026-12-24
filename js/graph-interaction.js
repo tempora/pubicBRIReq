@@ -201,6 +201,17 @@
       pk: "Peak", ls: "Low shelf", hs: "High shelf", lp: "Low pass",
       hp: "High pass", bp: "Band pass", no: "Notch", ap: "All pass"
     };
+    // Response shapes centred on 0,0 in a 20 x 14 box, drawn as a boost.
+    const EQ_FILTER_SHAPES = {
+      pk: "M-10 5C-4 5-4-6 0-6C4-6 4 5 10 5",
+      ls: "M-10-5H-5C1-5-1 5 5 5H10",
+      hs: "M-10 5H-5C1 5-1-5 5-5H10",
+      lp: "M-10-4H1C5-4 7 0 8 6",
+      hp: "M10-4H-1C-5-4-7 0-8 6",
+      bp: "M-8 6C-7-2-4-5 0-5C4-5 7-2 8 6",
+      no: "M-10-5H-5C-1-5-1 6 0 6C1 6 1-5 5-5H10",
+      ap: "M-10 0C-7-8-4-8 0 0C4 8 7 8 10 0"
+    };
 
     function deleteEqHandle(hit) {
       const p = state.preset?.pipeline?.[hit.stageIdx]?.parameters;
@@ -240,7 +251,7 @@
         const active = id === curType;
         return `
           <button type="button" data-filter-type="${id}" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition ${active ? "bg-ink/10 text-ink border border-ink/40" : "text-ink hover:bg-ink/10 border border-transparent"}">
-            <span>${label}</span>
+            <span class="flex items-center gap-3"><svg width="20" height="14" viewBox="-11 -8 22 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="${EQ_FILTER_SHAPES[id]}"/></svg>${label}</span>
             ${active ? '<span class="text-ink text-[11px]">✓</span>' : ""}
           </button>
         `;

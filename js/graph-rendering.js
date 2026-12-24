@@ -66,6 +66,12 @@
       try { graphSizeObserver.observe(wrapper); } catch (_) { graphObservedEl = null; }
     }
 
+    const eqShapePaths = {};
+    function eqShapePath(type) {
+      const key = EQ_FILTER_SHAPES[type] ? type : "pk";
+      return eqShapePaths[key] || (eqShapePaths[key] = new Path2D(EQ_FILTER_SHAPES[key]));
+    }
+
     function renderCanvas() {
       const canvas = document.getElementById("frCanvas");
       const wrapper = document.getElementById("canvasWrapper");
@@ -104,7 +110,7 @@
         netL: "#2f6690", netR: "#2f6690",
         finalL: "#181b1b", finalR: "#c80e40",
         bandFill: "rgba(47, 102, 144, 0.14)", bandStroke: "rgba(47, 102, 144, 0.9)",
-        handleFill: "#181b1b", handleStroke: "#f6f7f7",
+        handleFill: "#181b1b",
         badgeBg: "rgba(246, 247, 247, 0.97)", badgeStroke: "rgba(24, 27, 27, 0.3)", badgeText: "#181b1b",
         hoverLine: "rgba(24, 27, 27, 0.4)"
       } : {
@@ -120,7 +126,7 @@
         netL: "#7fb0d6", netR: "#7fb0d6",
         finalL: "#dce3e3", finalR: "#f03e6c",
         bandFill: "rgba(127, 176, 214, 0.16)", bandStroke: "rgba(127, 176, 214, 0.9)",
-        handleFill: "#dce3e3", handleStroke: "#0d0e0e",
+        handleFill: "#dce3e3",
         badgeBg: "rgba(13, 14, 14, 0.95)", badgeStroke: "rgba(220, 227, 227, 0.3)", badgeText: "#dce3e3",
         hoverLine: "rgba(220, 227, 227, 0.4)"
       };
@@ -476,16 +482,24 @@
         ctx.lineTo(h.x, h.y);
         ctx.stroke();
         ctx.globalAlpha = 1;
-        // Shelves are squares, everything else is round.
-        const r = isFocused ? 8 : 6;
+        // A badge with the shape its filter makes, upside down for a cut.
+        const size = isFocused ? 1.3 : 1;
+        const flip = h.g0 < 0 && !NON_GAIN_FILTER_TYPES.has(h.t0) ? -1 : 1;
+        ctx.save();
+        ctx.translate(h.x, h.y);
+        ctx.scale(size, size);
         ctx.beginPath();
-        if (h.t0 === "ls" || h.t0 === "hs") ctx.rect(h.x - r, h.y - r, 2 * r, 2 * r);
-        else ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = P.handleStroke;
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = P.badgeBg;
         ctx.stroke();
         ctx.fillStyle = isFocused ? P.handleFill : P.netL;
         ctx.fill();
+        ctx.scale(0.72, 0.72 * flip);
+        ctx.lineCap = "round";
+        ctx.lineWidth = 2.6;
+        ctx.stroke(eqShapePath(h.t0));
+        ctx.restore();
 
         if (isFocused) {
           const fTxt = h.f0 >= 1000 ? `${(h.f0 / 1000).toFixed(2)}k` : `${h.f0.toFixed(h.f0 < 100 ? 1 : 0)}`;
@@ -496,7 +510,7 @@
           ctx.font = "600 10.5px 'DM Mono', ui-monospace, monospace";
           const tw = ctx.measureText(badgeText).width + 14;
           const bx = Math.max(pad.left + 6, Math.min(pad.left + plotW - tw - 6, h.x - tw / 2));
-          const by = h.y > pad.top + 38 ? h.y - 34 : h.y + 16;
+          const by = h.y > pad.top + 46 ? h.y - 42 : h.y + 22;
           ctx.fillStyle = P.badgeBg;
           ctx.strokeStyle = P.badgeStroke;
           ctx.lineWidth = 1;
