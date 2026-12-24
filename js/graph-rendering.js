@@ -103,8 +103,8 @@
         base: "rgba(96, 104, 104, 0.9)", preApo: "#8a5a00",
         netL: "#2f6690", netR: "#2f6690",
         finalL: "#181b1b", finalR: "#c80e40",
-        bandFill: "rgba(200, 14, 64, 0.12)", bandStroke: "rgba(200, 14, 64, 0.8)",
-        handleFill: "#181b1b", handleFocus: "#c80e40", handleStroke: "#f6f7f7",
+        bandFill: "rgba(47, 102, 144, 0.14)", bandStroke: "rgba(47, 102, 144, 0.9)",
+        handleFill: "#181b1b", handleStroke: "#f6f7f7",
         badgeBg: "rgba(246, 247, 247, 0.97)", badgeStroke: "rgba(24, 27, 27, 0.3)", badgeText: "#181b1b",
         hoverLine: "rgba(24, 27, 27, 0.4)"
       } : {
@@ -119,8 +119,8 @@
         base: "rgba(132, 140, 140, 0.9)", preApo: "#d6aa5c",
         netL: "#7fb0d6", netR: "#7fb0d6",
         finalL: "#dce3e3", finalR: "#f03e6c",
-        bandFill: "rgba(240, 62, 108, 0.14)", bandStroke: "rgba(240, 62, 108, 0.8)",
-        handleFill: "#dce3e3", handleFocus: "#f03e6c", handleStroke: "#0d0e0e",
+        bandFill: "rgba(127, 176, 214, 0.16)", bandStroke: "rgba(127, 176, 214, 0.9)",
+        handleFill: "#dce3e3", handleStroke: "#0d0e0e",
         badgeBg: "rgba(13, 14, 14, 0.95)", badgeStroke: "rgba(220, 227, 227, 0.3)", badgeText: "#dce3e3",
         hoverLine: "rgba(220, 227, 227, 0.4)"
       };
@@ -463,43 +463,53 @@
         }
       }
 
-      if (state.graphToolMode === "eq") {
-        const handles = getMainCorrectionsActiveHandles(pad, plotW, plotH);
-        for (const h of handles) {
-          const isFocused = focusEq && focusEq.stageIdx === h.stageIdx && focusEq.bandIdx === h.bandIdx;
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(h.x, h.y, isFocused ? 6.5 : 4.2, 0, Math.PI * 2);
-          ctx.fillStyle = isFocused ? P.handleFocus : P.handleFill;
-          ctx.fill();
-          ctx.lineWidth = isFocused ? 2 : 1.25;
-          ctx.strokeStyle = P.handleStroke;
-          ctx.stroke();
+      const handles = getMainCorrectionsActiveHandles(pad, plotW, plotH);
+      for (const h of handles) {
+        const isFocused = focusEq && focusEq.stageIdx === h.stageIdx && focusEq.bandIdx === h.bandIdx;
+        ctx.save();
+        const zeroY = yOfDb(0);
+        ctx.strokeStyle = P.netL;
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(h.x, zeroY);
+        ctx.lineTo(h.x, h.y);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        // Shelves are squares, everything else is round.
+        const r = isFocused ? 8 : 6;
+        ctx.beginPath();
+        if (h.t0 === "ls" || h.t0 === "hs") ctx.rect(h.x - r, h.y - r, 2 * r, 2 * r);
+        else ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = P.handleStroke;
+        ctx.stroke();
+        ctx.fillStyle = isFocused ? P.handleFill : P.netL;
+        ctx.fill();
 
-          if (isFocused) {
-            const fTxt = h.f0 >= 1000 ? `${(h.f0 / 1000).toFixed(2)}k` : `${h.f0.toFixed(h.f0 < 100 ? 1 : 0)}`;
-            const tTxt = h.t0.toUpperCase();
-            const gTxt = NON_GAIN_FILTER_TYPES.has(h.t0) ? "" : `  ${h.g0 >= 0 ? "+" : ""}${h.g0.toFixed(1)} dB`;
-            const qTxt = `Q ${h.q0.toFixed(2)}`;
-            const badgeText = `MC #${String(h.bandIdx + 1).padStart(2, "0")} [${tTxt}]  ${fTxt}Hz${gTxt}  ${qTxt}`;
-            ctx.font = "600 10.5px 'DM Mono', ui-monospace, monospace";
-            const tw = ctx.measureText(badgeText).width + 14;
-            const bx = Math.max(pad.left + 6, Math.min(pad.left + plotW - tw - 6, h.x - tw / 2));
-            const by = h.y > pad.top + 34 ? h.y - 28 : h.y + 14;
-            ctx.fillStyle = P.badgeBg;
-            ctx.strokeStyle = P.badgeStroke;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.rect(bx, by, tw, 20);
-            ctx.fill();
-            ctx.stroke();
-            ctx.fillStyle = P.badgeText;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(badgeText, bx + 7, by + 10);
-          }
-          ctx.restore();
+        if (isFocused) {
+          const fTxt = h.f0 >= 1000 ? `${(h.f0 / 1000).toFixed(2)}k` : `${h.f0.toFixed(h.f0 < 100 ? 1 : 0)}`;
+          const tTxt = EQ_FILTER_NAMES[h.t0] || h.t0.toUpperCase();
+          const gTxt = NON_GAIN_FILTER_TYPES.has(h.t0) ? "" : `  ${h.g0 >= 0 ? "+" : ""}${h.g0.toFixed(1)} dB`;
+          const qTxt = `Q ${h.q0.toFixed(2)}`;
+          const badgeText = `${tTxt}  ${fTxt}Hz${gTxt}  ${qTxt}`;
+          ctx.font = "600 10.5px 'DM Mono', ui-monospace, monospace";
+          const tw = ctx.measureText(badgeText).width + 14;
+          const bx = Math.max(pad.left + 6, Math.min(pad.left + plotW - tw - 6, h.x - tw / 2));
+          const by = h.y > pad.top + 38 ? h.y - 34 : h.y + 16;
+          ctx.fillStyle = P.badgeBg;
+          ctx.strokeStyle = P.badgeStroke;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.rect(bx, by, tw, 20);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = P.badgeText;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(badgeText, bx + 7, by + 10);
         }
+        ctx.restore();
       }
 
       // Hover Crosshair Vertical Guide & Dots

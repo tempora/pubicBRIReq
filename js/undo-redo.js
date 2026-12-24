@@ -435,7 +435,7 @@
       } catch (_) {}
       return {
         v: 1, savedAt: Date.now(), controls, listener,
-        viewport: { yMin: state.yMin, yMax: state.yMax, fMin: state.fMin, fMax: state.fMax, graphToolMode: state.graphToolMode }
+        viewport: { yMin: state.yMin, yMax: state.yMax, fMin: state.fMin, fMax: state.fMax }
       };
     }
     function saveSettingsNow() {
@@ -697,9 +697,6 @@
         if (isFinite(vp.yMax)) state.yMax = vp.yMax;
         if (isFinite(vp.fMin)) state.fMin = vp.fMin;
         if (isFinite(vp.fMax)) state.fMax = vp.fMax;
-        if (vp.graphToolMode && vp.graphToolMode !== state.graphToolMode && typeof setGraphToolMode === "function") {
-          try { setGraphToolMode(vp.graphToolMode); } catch (_) {}
-        }
       }
     }
 

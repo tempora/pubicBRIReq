@@ -379,11 +379,6 @@
 
     function syncAllSegmentedThumbs() {
       syncSegmentedThumb(
-        "toolModeSeg",
-        document.getElementById(state.graphToolMode === "eq" ? "toolModeEqBtn" : "toolModePanBtn"),
-        state.graphToolMode === "eq" ? "purple" : "sky"
-      );
-      syncSegmentedThumb(
         "anchorModeSeg",
         document.getElementById(
           state.anchorMode === "linked"

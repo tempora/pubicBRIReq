@@ -652,7 +652,6 @@
       const logMax = Math.log10(state.fMax);
       const xOfF = (f) => pad.left + ((Math.log10(f) - logMin) / (logMax - logMin)) * plotW;
       const yOfDb = (db) => pad.top + ((state.yMax - db) / (state.yMax - state.yMin)) * plotH;
-      const comp = state.computed;
 
       for (let i = range.startIdx; i < range.endIdx; i++) {
         const st = pipe[i];
@@ -668,11 +667,7 @@
           const q0 = Number(p[`q${b}`]) || 1.0;
           const t0 = (p[`t${b}`] || "pk").toLowerCase();
 
-          // Locate nearest grid index to anchor the handle onto the live average FR curve
-          let idx = Math.round((Math.log(f0 / 20.0) / Math.log(1000.0)) * (GRID_SIZE - 1));
-          idx = Math.max(0, Math.min(GRID_SIZE - 1, idx));
-          const curveDb = 0.5 * (comp.finalL[idx] + comp.finalR[idx]);
-
+          // A node sits at its own gain; filters without gain sit on 0 dB.
           handles.push({
             stageIdx: i,
             bandIdx: b,
@@ -681,8 +676,7 @@
             q0,
             t0,
             x: xOfF(f0),
-            y: yOfDb(curveDb),
-            curveDb
+            y: yOfDb(NON_GAIN_FILTER_TYPES.has(t0) ? 0 : g0)
           });
         }
       }

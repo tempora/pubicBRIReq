@@ -73,7 +73,7 @@ Press play — the template track auto-loads. First visit needs internet (Tailwi
 Everything on one graph: compensated headphone response, EffeTune preset / Equalizer APO overlay, and 4ch true-stereo BRIR paths — played back live through the DSP chain.
 
 - **Speaker targets** — Olive et al. (default), Olive trained/untrained, Floyd Toole, Harman, Toole Fig. 13(a), Raw flat, −1 dB/oct tilt — drawn dashed with a shaded **±2.5 dB bounds band**
-- **Draw your EQ** right on the canvas (drag · right-click dot = filter type · wheel = Q · right-drag = pan), or let **Auto EQ** steer broad tonal balance into the bounds while preserving narrow detail
+- **Draw your EQ** right on the canvas (drag · Shift-drag = shelf · double-click or Delete = remove a node · right-click node = filter type · wheel = Q · right-drag = pan), or let **Auto EQ** steer broad tonal balance into the bounds while preserving narrow detail
 - **15-band PEQ workbench** + pipeline utilities (Volume, Tilt, Crossfeed, Stereo Blend, Balance), Summing for BRIR channels
 - Four independent slots: compensated headphone FR · `.effetune_preset` · 4ch BRIR `.wav` · Equalizer APO `.txt`
 - **briq Rust/WASM worklet engine** (`native/briq`, published to `vendor/briq/`) does realtime playback and MUSHRA renders; the core is golden-verified against the previous EffeTune reference engine at ≤ −127 dB, and load/conversion failures surface explicitly instead of silently falling back

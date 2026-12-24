@@ -121,29 +121,6 @@
     }
     document.getElementById("resetViewBtn").addEventListener("click", resetGraphView);
 
-    function setGraphToolMode(mode) {
-      state.graphToolMode = mode;
-      const eqBtn = document.getElementById("toolModeEqBtn");
-      const panBtn = document.getElementById("toolModePanBtn");
-      if (mode === "eq") {
-        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-ink";
-        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-ink-2 hover:text-ink";
-        syncSegmentedThumb("toolModeSeg", eqBtn, "purple");
-        frCanvas.style.cursor = "crosshair";
-      } else {
-        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-ink";
-        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-ink-2 hover:text-ink";
-        syncSegmentedThumb("toolModeSeg", panBtn, "sky");
-        frCanvas.style.cursor = "grab";
-      }
-      if (typeof closeEqDotTypeMenu === "function") closeEqDotTypeMenu();
-      hoveredEqHandle = null;
-      renderCanvas();
-    }
-
-    document.getElementById("toolModeEqBtn").addEventListener("click", () => setGraphToolMode("eq"));
-    document.getElementById("toolModePanBtn").addEventListener("click", () => setGraphToolMode("pan"));
-
     document.querySelectorAll(".legend-toggle").forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.curve;
@@ -177,7 +154,6 @@
     }
 
     function hitTestMainCorrectionsHandle(mx, my, rect) {
-      if (state.graphToolMode !== "eq") return null;
       const { pad, plotW, plotH } = getPlotGeometry(rect);
       const handles = getMainCorrectionsActiveHandles(pad, plotW, plotH);
       let best = null;
@@ -221,16 +197,28 @@
       }
     }, { passive: false });
 
-    const EQ_DOT_FILTER_OPTIONS = [
-      { id: "pk", label: "PK (Bell)" },
-      { id: "ls", label: "LS (LowShelf)" },
-      { id: "hs", label: "HS (HighShelf)" },
-      { id: "lp", label: "LP (LowPass)" },
-      { id: "hp", label: "HP (HighPass)" },
-      { id: "bp", label: "BP (BandPass)" },
-      { id: "no", label: "NO (Notch)" },
-      { id: "ap", label: "AP (AllPass)" }
-    ];
+    const EQ_FILTER_NAMES = {
+      pk: "Peak", ls: "Low shelf", hs: "High shelf", lp: "Low pass",
+      hp: "High pass", bp: "Band pass", no: "Notch", ap: "All pass"
+    };
+
+    function deleteEqHandle(hit) {
+      const p = state.preset?.pipeline?.[hit.stageIdx]?.parameters;
+      if (!p) return;
+      p[`e${hit.bandIdx}`] = false;
+      p[`g${hit.bandIdx}`] = 0;
+      hoveredEqHandle = null;
+      closeEqDotTypeMenu();
+      syncPeqBandRowDomInPlace(hit.stageIdx, hit.bandIdx);
+      recalculateAll();
+    }
+
+    // Shelf with a neutral slope; the corner stays where the node is.
+    function setEqBandShelf(p, bandIdx, shelfType) {
+      if (p[`t${bandIdx}`] === shelfType) return;
+      p[`t${bandIdx}`] = shelfType;
+      p[`q${bandIdx}`] = 0.71;
+    }
 
     function closeEqDotTypeMenu() {
       const menu = document.getElementById("eqDotTypeMenu");
@@ -246,17 +234,23 @@
 
       const p = stage.parameters;
       const curType = (p[`t${hit.bandIdx}`] || "pk").toLowerCase();
-      header.textContent = `MC #${String(hit.bandIdx + 1).padStart(2, "0")} Filter Type`;
+      header.textContent = hit.f0 >= 1000 ? `${(hit.f0 / 1000).toFixed(2)} kHz` : `${hit.f0} Hz`;
 
-      list.innerHTML = EQ_DOT_FILTER_OPTIONS.map((opt) => {
-        const active = opt.id === curType;
+      list.innerHTML = Object.entries(EQ_FILTER_NAMES).map(([id, label]) => {
+        const active = id === curType;
         return `
-          <button type="button" data-filter-type="${opt.id}" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition ${active ? "bg-ink/10 text-ink border border-ink/40" : "text-ink hover:bg-ink/10 border border-transparent"}">
-            <span>${opt.label}</span>
+          <button type="button" data-filter-type="${id}" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition ${active ? "bg-ink/10 text-ink border border-ink/40" : "text-ink hover:bg-ink/10 border border-transparent"}">
+            <span>${label}</span>
             ${active ? '<span class="text-ink text-[11px]">✓</span>' : ""}
           </button>
         `;
-      }).join("");
+      }).join("") + `
+          <button type="button" data-filter-delete class="w-full px-2.5 py-1.5 text-left text-accent hover:bg-ink/10 border-t border-line">Delete</button>
+        `;
+      list.querySelector("[data-filter-delete]").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        deleteEqHandle(hit);
+      });
 
       list.querySelectorAll("button[data-filter-type]").forEach((btn) => {
         btn.addEventListener("click", (ev) => {
@@ -269,8 +263,6 @@
           syncPeqBandRowDomInPlace(hit.stageIdx, hit.bandIdx);
           recalculateAll();
           closeEqDotTypeMenu();
-          const chosen = EQ_DOT_FILTER_OPTIONS.find((o) => o.id === nextType);
-          showToast(`MC #${String(hit.bandIdx + 1).padStart(2, "0")} filter type: ${chosen ? chosen.label : nextType.toUpperCase()}`, "info");
         });
       });
 
@@ -291,6 +283,11 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeEqDotTypeMenu();
+      if ((e.key === "Delete" || e.key === "Backspace") && hoveredEqHandle && !eqDragState.active) {
+        if (e.target.closest("input, select, textarea")) return;
+        e.preventDefault();
+        deleteEqHandle(hoveredEqHandle);
+      }
     });
 
     frCanvas.addEventListener("pointerdown", (e) => {
@@ -302,7 +299,7 @@
 
       closeEqDotTypeMenu();
 
-      if (e.button === 2 && state.graphToolMode === "eq" && inPlot) {
+      if (e.button === 2 && inPlot) {
         const hit = hitTestMainCorrectionsHandle(mx, my, rect);
         if (hit) {
           suppressNextContextMenu = true;
@@ -312,7 +309,6 @@
       }
 
       const wantsPan =
-        state.graphToolMode === "pan" ||
         e.button === 1 ||
         e.button === 2 ||
         e.altKey ||
@@ -327,6 +323,7 @@
         const cursorDb = state.yMax - fracY * (state.yMax - state.yMin);
 
         const hit = hitTestMainCorrectionsHandle(mx, my, rect);
+        eqDragState.shelfType = (hit ? hit.f0 : cursorFreq) < 632 ? "ls" : "hs";
         if (hit) {
           eqDragState.active = true;
           eqDragState.isNew = false;
@@ -347,11 +344,16 @@
           eqDragState.bandIdx = alloc.bandIdx;
           eqDragState.startX = mx;
           eqDragState.startY = my;
-          eqDragState.startDb = cursorDb;
+          // A new node takes the gain under the cursor.
+          eqDragState.startDb = 0.0;
           eqDragState.startGain = 0.0;
           eqDragState.moved = false;
           eqDragState.qChanged = false;
           eqDragState.snapshot = alloc.snapshot;
+        }
+        if (e.shiftKey) {
+          setEqBandShelf(state.preset.pipeline[eqDragState.stageIdx].parameters, eqDragState.bandIdx, eqDragState.shelfType);
+          syncPeqBandRowDomInPlace(eqDragState.stageIdx, eqDragState.bandIdx);
         }
 
         frCanvas.setPointerCapture(e.pointerId);
@@ -379,9 +381,9 @@
       const my = e.clientY - rect.top;
 
       if (eqDragState.active) {
-        if (Math.hypot(mx - eqDragState.startX, my - eqDragState.startY) > 3) {
-          eqDragState.moved = true;
-        }
+        if (Math.hypot(mx - eqDragState.startX, my - eqDragState.startY) > 3) eqDragState.moved = true;
+        // A click or double-click must not nudge the node.
+        if (!eqDragState.moved) return;
         const stage = state.preset?.pipeline?.[eqDragState.stageIdx];
         if (stage && stage.parameters) {
           const p = stage.parameters;
@@ -402,6 +404,7 @@
           p[`f${b}`] = cleanFreq;
           p[`g${b}`] = newGain;
           p[`e${b}`] = true;
+          if (e.shiftKey) setEqBandShelf(p, b, eqDragState.shelfType);
 
           syncPeqBandRowDomInPlace(eqDragState.stageIdx, b);
           recalculateAll();
@@ -439,11 +442,7 @@
       }
 
       hoveredEqHandle = hitTestMainCorrectionsHandle(mx, my, rect);
-      frCanvas.style.cursor = hoveredEqHandle
-        ? "move"
-        : state.graphToolMode === "eq"
-          ? "crosshair"
-          : "grab";
+      frCanvas.style.cursor = hoveredEqHandle ? "move" : "crosshair";
 
       const frac = (mx - pad.left) / plotW;
       const hoverF = Math.pow(10, Math.log10(state.fMin) + frac * (Math.log10(state.fMax) - Math.log10(state.fMin)));
@@ -462,10 +461,10 @@
     }
 
     frCanvas.addEventListener("pointermove", (e) => {
-      latestCanvasPointerEvent = { clientX: e.clientX, clientY: e.clientY };
+      latestCanvasPointerEvent = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey };
       if (!canvasMoveRafPending) {
         canvasMoveRafPending = true;
-        requestAnimationFrame(() => processCanvasPointerMove(latestCanvasPointerEvent));
+        requestAnimationFrame(() => { if (canvasMoveRafPending) processCanvasPointerMove(latestCanvasPointerEvent); });
       }
     }, { passive: true });
 
@@ -484,20 +483,12 @@
         return;
       }
 
-      if (isNew && p) {
-        const f = Number(p[`f${bandIdx}`]) || 1000;
-        const g = Number(p[`g${bandIdx}`]) || 0;
-        const q = Number(p[`q${bandIdx}`]) || 1.41;
-        const fLabel = f >= 1000 ? `${(f / 1000).toFixed(2)} kHz` : `${f.toFixed(f < 100 ? 1 : 0)} Hz`;
-        showToast(
-          `Added PK #${String(bandIdx + 1).padStart(2, "0")} (${fLabel}, ${g >= 0 ? "+" : ""}${g.toFixed(1)} dB, Q ${q.toFixed(2)}) to Main Corrections`,
-          "success"
-        );
-      }
       renderCanvas();
     }
 
     frCanvas.addEventListener("pointerup", () => {
+      // Apply a move still waiting for its frame, or a quick drag loses its end.
+      if (canvasMoveRafPending) processCanvasPointerMove(latestCanvasPointerEvent);
       finishEqDrag();
       isDraggingCanvas = false;
     });
@@ -514,5 +505,11 @@
         renderCanvas();
       }
     });
-    frCanvas.addEventListener("dblclick", resetGraphView);
+    // Double-click deletes a node, or resets the view on empty graph.
+    frCanvas.addEventListener("dblclick", (e) => {
+      const rect = frCanvas.getBoundingClientRect();
+      const hit = hitTestMainCorrectionsHandle(e.clientX - rect.left, e.clientY - rect.top, rect);
+      if (hit) deleteEqHandle(hit);
+      else resetGraphView();
+    });
 
