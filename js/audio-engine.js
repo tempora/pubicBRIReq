@@ -39,7 +39,7 @@
       rebuildTimer: null,
       rebuildSeq: 0,
       meterRafId: null,
-      lastFftDrawTs: 0,
+      spectrumRafId: null,
       isScrubbing: false
     };
 
@@ -187,7 +187,6 @@
 
       audioEngine.fftAnalyser = ctx.createAnalyser();
       audioEngine.fftAnalyser.fftSize = 8192;
-      audioEngine.fftAnalyser.smoothingTimeConstant = 0.78;
       audioEngine.fftBinsBuf = new Float32Array(audioEngine.fftAnalyser.frequencyBinCount);
 
       audioEngine.dryBypassGain.gain.value = audioEngine.dspActive ? 0.0 : 1.0;
@@ -427,6 +426,59 @@
       }, 45);
     }
 
+    const SPECTRUM_SMOOTHING_MS = 80;
+    const SPECTRUM_FALL_DB_PER_S = 70;
+
+    function startSpectrumLoop() {
+      if (audioEngine.spectrumRafId) return;
+      let last = performance.now();
+      const frame = (ts) => {
+        audioEngine.spectrumRafId = null;
+        const analyser = audioEngine.fftAnalyser;
+        if (!analyser || !state.visibleCurves.liveFft || (window.__uiActiveTab || "analyze") !== "analyze") {
+          state.liveFftActive = false;
+          return;
+        }
+        const isPlaying = (typeof isLiveInputActive === "function" && isLiveInputActive())
+          || (!audioEl.paused && !audioEl.ended && audioEngine.trackLoaded);
+        if (!isPlaying && !state.liveFftActive) return;
+        audioEngine.spectrumRafId = requestAnimationFrame(frame);
+
+        // About 60 fps; the 10 fps meter setting (power saver) applies here too.
+        const dt = ts - last;
+        if (dt < (window.__liveMeterFps === 10 ? 95 : 12)) return;
+        last = ts;
+
+        const grid = state.liveFftGrid;
+        if (isPlaying) {
+          // The analyser smooths once per read, so scale it to the frame time.
+          analyser.smoothingTimeConstant = Math.exp(-dt / SPECTRUM_SMOOTHING_MS);
+          const bins = audioEngine.fftBinsBuf;
+          analyser.getFloatFrequencyData(bins);
+          const nBins = bins.length;
+          const binHz = audioEngine.ctx.sampleRate / analyser.fftSize;
+          for (let i = 0; i < GRID_SIZE; i++) {
+            const exactBin = freqGrid[i] / binHz;
+            const b0 = Math.min(nBins - 1, Math.floor(exactBin));
+            const b1 = Math.min(nBins - 1, b0 + 1);
+            const frac = exactBin - b0;
+            const val = bins[b0] * (1 - frac) + bins[b1] * frac;
+            grid[i] = isFinite(val) ? val : -120;
+          }
+          state.liveFftActive = true;
+        } else {
+          let peak = -120;
+          for (let i = 0; i < GRID_SIZE; i++) {
+            grid[i] = Math.max(-120, grid[i] - SPECTRUM_FALL_DB_PER_S * dt / 1000);
+            if (grid[i] > peak) peak = grid[i];
+          }
+          if (peak <= -96) state.liveFftActive = false;
+        }
+        renderCanvas();
+      };
+      audioEngine.spectrumRafId = requestAnimationFrame(frame);
+    }
+
     function startAudioMeterLoop() {
       if (audioEngine.meterRafId) return;
       const barL = document.getElementById("meterBarL");
@@ -525,43 +577,13 @@
         // one wake-up per meter frame instead of a second parallel chain.
         if (typeof window.__liveInputMeterTick === "function") window.__liveInputMeterTick(ts);
 
-        // 2. Faint Real-Time Post-DSP Playback FFT Spectrum (throttled to ~20 fps).
-        // Gated on the Analyze tab being visible: a full graph redraw at
-        // 30 fps is the dominant tab CPU while the Live/MUSHRA tab is shown.
-        // Meters above keep running; returning to Analyze redraws via js/ui-tabs.js.
-        if (state.visibleCurves.liveFft && ts - audioEngine.lastFftDrawTs >= 50
-          && (window.__uiActiveTab || "analyze") === "analyze") {
-          audioEngine.lastFftDrawTs = ts;
-          if (isPlaying) {
-            audioEngine.fftAnalyser.getFloatFrequencyData(audioEngine.fftBinsBuf);
-            const bins = audioEngine.fftBinsBuf;
-            const nBins = bins.length;
-            const binHz = audioEngine.ctx.sampleRate / audioEngine.fftAnalyser.fftSize;
-            for (let i = 0; i < GRID_SIZE; i++) {
-              const exactBin = freqGrid[i] / binHz;
-              const b0 = Math.max(0, Math.min(nBins - 1, Math.floor(exactBin)));
-              const b1 = Math.min(nBins - 1, b0 + 1);
-              const frac = exactBin - b0;
-              const val = bins[b0] * (1 - frac) + bins[b1] * frac;
-              state.liveFftGrid[i] = isFinite(val) ? val : -120.0;
-            }
-            state.liveFftActive = true;
-            renderCanvas();
-          } else if (state.liveFftActive) {
-            let maxVal = -120;
-            for (let i = 0; i < GRID_SIZE; i++) {
-              state.liveFftGrid[i] = Math.max(-120, state.liveFftGrid[i] - 4.5);
-              if (state.liveFftGrid[i] > maxVal) maxVal = state.liveFftGrid[i];
-            }
-            if (maxVal <= -96) state.liveFftActive = false;
-            renderCanvas();
-          }
-        }
+        // 2. Playback spectrum, drawn from its own animation frames.
+        if (isPlaying) startSpectrumLoop();
 
-        // Sleep: nothing is feeding meters/FFT, so stop the timeout chain
+        // Sleep: nothing is feeding the meters, so stop the timeout chain
         // entirely instead of waking forever. Wake points:
         // audioEl play (js/audio-controls.js) and live-input start (js/live-routing.js).
-        if (!isPlaying && !meterWasPlaying && !state.liveFftActive) {
+        if (!isPlaying && !meterWasPlaying) {
           audioEngine.meterRafId = null;
         } else {
           audioEngine.meterRafId = setTimeout(tick, meterGap);

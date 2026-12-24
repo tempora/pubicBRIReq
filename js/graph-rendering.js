@@ -408,7 +408,7 @@
       // pixel-identical to the uncached renderer. A blitted curve layer
       // can differ by a few LSB on anti-aliased stroke edges (extra
       // premultiply round-trip through the transparent temp canvas) —
-      // invisible on a frame that changes every 50 ms, avoided otherwise.
+      // invisible on a moving frame, avoided otherwise.
       // Release the curves backing store (~9 MB at DPR 1.8) as soon as FFT
       // animation ends; it is only ever read while liveFftActive.
       if (!state.liveFftActive && graphCurvesCache) graphCurvesCache = null;
