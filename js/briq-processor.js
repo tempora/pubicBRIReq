@@ -14,6 +14,11 @@
  * context sample rate.
  * ============================================================================
  */
+// Engines of closed nodes, for the next node. Each new BRIR gets a new node, and
+// Chrome runs out of address space for WASM memories after about 100 if closed
+// nodes keep theirs until garbage collection.
+const idleCores = [];
+
 class BriqProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -28,7 +33,13 @@ class BriqProcessor extends AudioWorkletProcessor {
   handleMessage(msg) {
     if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "init") { this.init(msg); return; }
-    if (msg.type === "close") { this.closed = true; this.core = null; this.ready = false; return; }
+    if (msg.type === "close") {
+      if (this.core) idleCores.push(this.core);
+      this.closed = true;
+      this.core = this.mem = null;
+      this.ready = false;
+      return;
+    }
     if (!this.ready || !this.core) return;
     try {
       if (msg.type === "patch") {
@@ -48,11 +59,11 @@ class BriqProcessor extends AudioWorkletProcessor {
     try {
       if (!msg.wasmBytes) throw new Error("briq wasm bytes missing");
       if (!msg.program || !msg.program.length) throw new Error("briq program missing");
-      const { instance } = await WebAssembly.instantiate(msg.wasmBytes, {});
-      const ex = instance.exports;
+      const ex = idleCores.pop() || (await WebAssembly.instantiate(msg.wasmBytes, {})).instance.exports;
       if (typeof ex.abi_version !== "function" || ex.abi_version() !== 1) {
         throw new Error("briq ABI version mismatch (want 1)");
       }
+      if (this.closed) { idleCores.push(ex); return; }
       this.core = ex;
       this.inPtr = ex.staging_in_ptr();
       this.outPtr = ex.staging_out_ptr();
@@ -69,6 +80,7 @@ class BriqProcessor extends AudioWorkletProcessor {
       this.ready = true;
       this.port.postMessage({ type: "ready", latencySamples: ex.latency_samples() });
     } catch (err) {
+      this.core = null;
       this.port.postMessage({ type: "initError", message: String((err && err.message) || err) });
     }
   }
