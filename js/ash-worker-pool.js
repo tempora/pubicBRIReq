@@ -1498,6 +1498,9 @@ function ashFixKindOf(fix) {
   return [0, 0, 0];
 }
 
+// Measurements per worker above which WebGPU averages their spectra faster.
+const ASH_GPU_GRID_MIN = 80;
+
 // Worker-backed grid build (js/ash-toolset.js ashHrirGridFlat). Many grid
 // directions can share a measurement, so the workers process each distinct
 // measurement once and the grid is put together here.
@@ -1524,27 +1527,39 @@ async function buildAshHrirGridDatasetWorker(src, opts, session) {
   const W = session.recs.length, n = used.length;
   const shards = session.recs.map((rec, wi) => ({ rec, from: Math.floor((wi * n) / W), to: Math.floor(((wi + 1) * n) / W) }))
     .filter((s) => s.to > s.from);
-  const loaded = await Promise.all(shards.map(({ rec, from, to }) => {
+  // Aligned measurements of each shard, or their weighted dB sums; either way
+  // they stay in the workers for the EQ.
+  const load = (sums) => Promise.all(shards.map(({ rec, from, to }) => {
     const per = nRecv * irLen;
     const ir = new Float32Array((to - from) * per);
     for (let i = from; i < to; i++) ir.set(src.irFlat.subarray(used[i] * per, (used[i] + 1) * per), (i - from) * per);
     return ashWorkerCall(rec, {
-      type: "gridPairs", ir, nRecv, irLen, keep, lp, plan, weight: opts.preprocessed ? null : weight.slice(from, to)
+      type: "gridPairs", ir, nRecv, irLen, keep, lp, plan, weight: sums ? weight.slice(from, to) : null
     }, undefined, [ir.buffer]);
   }));
   const assemble = (parts) => {
-    const pairs = new Float32Array(n * pairLen);
-    parts.forEach((p, i) => pairs.set(p.pairs, shards[i].from * pairLen));
     const flat = new Float32Array(nDirs * pairLen);
-    nearest.forEach((m, i) => flat.set(pairs.subarray(slot[m] * pairLen, (slot[m] + 1) * pairLen), i * pairLen));
+    const pairs = parts.flatMap(({ pairs: p }) => Array.from({ length: p.length / pairLen }, (_, i) => p.subarray(i * pairLen, (i + 1) * pairLen)));
+    nearest.forEach((m, i) => flat.set(pairs[slot[m]], i * pairLen));
     return flat;
   };
-  if (opts.preprocessed) return { flat: assemble(loaded), ctf: null };
+  if (opts.preprocessed) return { flat: assemble(await load(false)), ctf: null };
 
   if (opts.onProgress) await opts.onProgress(0.55, "Stage 2/6: HRIR diffuse-field EQ (raw SOFA workflow)...");
-  const avgDb = new Float64Array(32769);
-  for (const { sumDb } of loaded) for (let b = 0; b < avgDb.length; b++) avgDb[b] += sumDb[b];
-  for (let b = 0; b < avgDb.length; b++) avgDb[b] /= nDirs * 2;
+  let avgDb = null;
+  if (typeof ashWebGpu !== "undefined" && ashWebGpu.ready() && n / W > ASH_GPU_GRID_MIN) {
+    const parts = await load(false);
+    try {
+      avgDb = await ashWebGpu.averageGrid(assemble(parts));
+    } catch (err) {
+      console.warn("WebGPU grid average failed, using WASM:", err);
+    }
+  }
+  if (!avgDb) {
+    avgDb = new Float64Array(32769);
+    for (const { sumDb } of await load(true)) for (let b = 0; b < avgDb.length; b++) avgDb[b] += sumDb[b];
+    for (let b = 0; b < avgDb.length; b++) avgDb[b] /= nDirs * 2;
+  }
 
   const roundedDirs = roundedDirectionsFromIndicesAsh(used, positions);
   const uniqueRounded = new Set(roundedDirs.map(([az, el]) => az * 1000 + el));

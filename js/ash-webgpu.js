@@ -1,13 +1,14 @@
 /**
- * WebGPU path for the heavy stage of js/ash-synthesis.js, the integrated
- * diffuse-field calibration. Optional accelerator: any missing feature,
+ * WebGPU path for the two diffuse-field averages: the integrated calibration
+ * of js/ash-synthesis.js and the grid EQ of raw SOFA listeners
+ * (js/ash-worker-pool.js). Optional accelerator: any missing feature,
  * validation error or device loss leaves the ash-core WASM workers in charge.
  *
- * Each of the main-thread engine's cells (native/ash-core/src/engine.rs) is 256
+ * Calibration: each of the main-thread engine's cells (native/ash-core/src/engine.rs) is 256
  * samples plus the amplitudes of a few fixed decaying modes. Pass 1 does the
  * zero-pruned 65536-point real FFT (k = 256 q + r: one 256-point FFT per r),
  * adds the modes' spectra, the room and the sub, and sums dB per elevation;
- * pass 2 averages.
+ * pass 2 averages. The grid average is the same without modes, room and sub.
  */
 const ashWebGpu = (() => {
   const N = 65536, H = 32769, NAZ = 72, NS = 256;
@@ -191,11 +192,12 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
     s.copies = [];
     return s;
   }
-  // Queue `bytes` (a Uint8Array) for `target` at `offset`.
-  function stagePut(s, target, offset, bytes) {
-    new Uint8Array(s.range, s.used, bytes.length).set(bytes);
-    s.copies.push([s.used, target, offset, bytes.length]);
-    s.used += bytes.length;
+  // Upload memory for `size` bytes of `target` at `offset`, to be filled now.
+  function stageRange(s, target, offset, size) {
+    const at = s.used;
+    s.copies.push([at, target, offset, size]);
+    s.used += size;
+    return new Uint8Array(s.range, at, size);
   }
   function stageCopies(s, encoder) {
     if (!s.copies.length) return;
@@ -241,66 +243,91 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
     }
   }
 
+  // Jobs share the staging buffer and caches, so they run one at a time.
+  let last = Promise.resolve();
+  function exclusive(job) {
+    const run = last.then(job);
+    last = run.catch(() => {});
+    return run;
+  }
+
+  const scratch = (size, usage = 0) =>
+    gpu.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | usage });
+
+  // Mean dB spectrum of `elevs` x 72 x 2 cells with `nb` modes. `prepare(up,
+  // temp)` fills `up`, `size` bytes of upload memory (0 = none), and returns the
+  // shader inputs { y, cellGain, and optionally modes, room, group, sub,
+  // roomGain }. `temp` marks a buffer for deletion afterwards.
+  async function averageDb(elevs, nb, size, prepare) {
+    const own = [];
+    const temp = (b) => { own.push(b); return b; };
+    try {
+      const [spectrum, average] = await pipelines(nb);
+      const up = size ? await staging(size) : null;
+      const { y, cellGain, modes, room, group, sub, roomGain } = prepare(up, temp);
+      const uniform = new ArrayBuffer(32);
+      new Float32Array(uniform)[0] = roomGain || 0;
+      new Uint32Array(uniform).set([elevs, room ? 1 : 0, sub ? 1 : 0], 1);
+      new Float32Array(uniform)[4] = cellGain;
+      const bU = temp(upload(uniform, GPUBufferUsage.UNIFORM)), none = temp(upload(new Float32Array(4)));
+      const bSums = temp(scratch(elevs * H * 4)), bAvg = temp(scratch(H * 4));
+      const result = submit(H * 4, (enc) => {
+        if (up) stageCopies(up, enc);
+        encode(enc, spectrum, [bU, y, gpu.twiddles, modes || none, room || none, group || none, sub || none, bSums], 129, elevs);
+        encode(enc, average, [bU, bSums, bAvg], Math.ceil(H / 64));
+        return bAvg;
+      });
+      if (up) stageRemap(up);
+      const avg = await result;
+      if (!avg.every(Number.isFinite)) throw new Error("non-finite average");
+      return Float64Array.from(avg);
+    } catch (err) {
+      ["staging", "cells", "modes", "room", "sub"].forEach(drop);
+      throw err;
+    } finally {
+      for (const b of own) b.destroy();
+    }
+  }
+
   return {
     start,
     ready: () => Boolean(gpu && gpu.ok),
 
+    // Mean dB spectrum of the HRIR grid `[25][72][2][256]`.
+    averageGrid: (flat) => exclusive(() => averageDb(25, 0, 0, (_, temp) => ({ y: temp(upload(flat)), cellGain: 1 }))),
+
     // DF average (dB per bin) over the engine's cells at elevation indices
     // `eis`. `room`: see stageAshRoom.
-    async calibrate({ eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
-      const { device } = gpu;
+    calibrate({ eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
       const ex = ashMainCoreState.ex;
       const nb = ex.engine_modes(0);
-      const [spectrum, average] = await pipelines(nb);
       const perElev = NAZ * 2 * (NS + nb) * 4;
-      const scratch = (size, usage = 0) => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | usage });
-      const uniform = new ArrayBuffer(32);
-      new Float32Array(uniform)[0] = roomGain;
-      new Uint32Array(uniform).set([eis.length, room.groups ? 1 : 0, hasSub ? 1 : 0], 1);
-      new Float32Array(uniform)[4] = ex.engine_scale();
-      const own = [];
-      const temp = (b) => { own.push(b); return b; };
-      try {
-        const up = await staging(eis.length * perElev + room.groups * 16 * H);
-        const bU = temp(upload(uniform, GPUBufferUsage.UNIFORM)), bGroup = temp(upload(Uint32Array.from(room.groupOfAz)));
-        const bY = cached("cells", cellsKey, () => {
+      return exclusive(() => averageDb(eis.length, nb, eis.length * perElev + room.groups * 16 * H, (up, temp) => ({
+        y: cached("cells", cellsKey, () => {
           const b = scratch(eis.length * perElev, GPUBufferUsage.COPY_DST);
-          eis.forEach((ei, k) => stagePut(up, b, k * perElev, new Uint8Array(ex.memory.buffer, ex.engine_ptr(0) + ei * perElev, perElev)));
+          eis.forEach((ei, k) => stageRange(up, b, k * perElev, perElev)
+            .set(new Uint8Array(ex.memory.buffer, ex.engine_ptr(0) + ei * perElev, perElev)));
           return b;
-        });
-        const bModes = cached("modes", JSON.stringify(hp), () => (nb ? withAshMainHeap((_, heap) => {
+        }),
+        cellGain: ex.engine_scale(),
+        modes: nb ? cached("modes", JSON.stringify(hp), () => withAshMainHeap((_, heap) => {
           const ptr = heap.out(Float32Array, nb * 2 * H);
           ex.engine_modes(ptr);
           return heap.read(Float32Array, ptr, nb * 2 * H);
-        }) : new Float32Array(4)));
-        const bRoom = cached("room", room, () => {
-          if (!room.groups) return new Float32Array(4);
+        })) : null,
+        room: room.groups ? cached("room", room, () => {
           const b = scratch(room.groups * 16 * H, GPUBufferUsage.COPY_DST);
-          room.spectra.forEach((x, g) => stagePut(up, b, g * 16 * H, new Uint8Array(x.buffer, x.byteOffset, x.byteLength)));
+          room.spectra.forEach((x, g) => stageRange(up, b, g * 16 * H, 16 * H).set(new Uint8Array(x.buffer, x.byteOffset, x.byteLength)));
           return b;
-        });
-        const bSub = cached("sub", hasSub ? ex.engine_sub_revision() : "none", () => (hasSub ? withAshMainHeap((_, heap) => {
+        }) : null,
+        group: temp(upload(Uint32Array.from(room.groupOfAz))),
+        sub: hasSub ? cached("sub", ex.engine_sub_revision(), () => withAshMainHeap((_, heap) => {
           const ptr = heap.out(Float32Array, 4 * H);
           ex.room_filter(ex.engine_ptr(2), nFft, 0, 0, 0, ptr);
           return heap.read(Float32Array, ptr, 4 * H);
-        }) : new Float32Array(4)));
-        const bSums = temp(scratch(eis.length * H * 4)), bAvg = temp(scratch(H * 4));
-        const result = submit(H * 4, (enc) => {
-          stageCopies(up, enc);
-          encode(enc, spectrum, [bU, bY, gpu.twiddles, bModes, bRoom, bGroup, bSub, bSums], 129, eis.length);
-          encode(enc, average, [bU, bSums, bAvg], Math.ceil(H / 64));
-          return bAvg;
-        });
-        stageRemap(up);
-        const avg = await result;
-        if (!avg.every(Number.isFinite)) throw new Error("non-finite calibration result");
-        return Float64Array.from(avg);
-      } catch (err) {
-        ["staging", "cells", "modes", "room", "sub"].forEach(drop);
-        throw err;
-      } finally {
-        for (const b of own) b.destroy();
-      }
+        })) : null,
+        roomGain
+      })));
     }
   };
 })();
