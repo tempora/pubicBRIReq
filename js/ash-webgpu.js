@@ -11,7 +11,7 @@
  */
 const ashWebGpu = (() => {
   const N = 65536, H = 32769, NAZ = 72, NS = 256;
-  let gpu = null; // { device, twiddles, pipelines, cells, modes, room, sub }
+  let gpu = null; // { device, twiddles, pipelines, staging, cells, modes, room, sub }
   let starting = null;
 
   const spectrumWgsl = (nb) => `
@@ -143,9 +143,11 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
         tw[2 * k] = Math.cos(a);
         tw[2 * k + 1] = Math.sin(a);
       }
-      gpu = { device, pipelines: new Map(), cells: null, modes: null, room: null, sub: null, ok: false };
+      gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, ok: false };
       device.lost.then(() => { if (gpu && gpu.device === device) gpu = null; });
       gpu.twiddles = upload(tw);
+      // The full grid with 4 modes and a 7-sector room.
+      createStaging(25 * NAZ * 2 * (NS + 4) * 4 + 7 * 16 * H);
       // 4 modes = default zero-phase crossover, 0 = no LF extension.
       await Promise.all([pipelines(4), pipelines(0)]);
       if (gpu) gpu.ok = true;
@@ -168,6 +170,44 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
   function drop(slot) {
     if (gpu && gpu[slot]) gpu[slot].buffer.destroy();
     if (gpu) gpu[slot] = null;
+  }
+
+  // Upload memory for the cells and room spectra. It stays mapped between
+  // generations; queue.writeBuffer takes about twice as long at this size.
+  function createStaging(size) {
+    const buffer = gpu.device.createBuffer({ size, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
+    gpu.staging = { buffer, size, mapped: Promise.resolve(), range: buffer.getMappedRange(), used: 0, copies: [] };
+    return gpu.staging;
+  }
+  async function staging(size) {
+    const s = gpu.staging;
+    if (!s || s.size < size) {
+      drop("staging");
+      return createStaging(size);
+    }
+    await s.mapped;
+    if (!s.range) s.range = s.buffer.getMappedRange();
+    s.used = 0;
+    s.copies = [];
+    return s;
+  }
+  // Queue `bytes` (a Uint8Array) for `target` at `offset`.
+  function stagePut(s, target, offset, bytes) {
+    new Uint8Array(s.range, s.used, bytes.length).set(bytes);
+    s.copies.push([s.used, target, offset, bytes.length]);
+    s.used += bytes.length;
+  }
+  function stageCopies(s, encoder) {
+    if (!s.copies.length) return;
+    s.buffer.unmap();
+    s.range = null;
+    for (const [from, target, offset, size] of s.copies) encoder.copyBufferToBuffer(s.buffer, from, target, offset, size);
+  }
+  // Only valid once the copies are submitted.
+  function stageRemap(s) {
+    if (s.range) return;
+    s.mapped = s.buffer.mapAsync(GPUMapMode.WRITE);
+    s.mapped.catch(() => {});
   }
 
   function encode(encoder, pipeline, buffers, x, y = 1) {
@@ -221,10 +261,11 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
       const own = [];
       const temp = (b) => { own.push(b); return b; };
       try {
+        const up = await staging(eis.length * perElev + room.groups * 16 * H);
         const bU = temp(upload(uniform, GPUBufferUsage.UNIFORM)), bGroup = temp(upload(Uint32Array.from(room.groupOfAz)));
         const bY = cached("cells", cellsKey, () => {
           const b = scratch(eis.length * perElev, GPUBufferUsage.COPY_DST);
-          eis.forEach((ei, k) => device.queue.writeBuffer(b, k * perElev, ex.memory.buffer, ex.engine_ptr(0) + ei * perElev, perElev));
+          eis.forEach((ei, k) => stagePut(up, b, k * perElev, new Uint8Array(ex.memory.buffer, ex.engine_ptr(0) + ei * perElev, perElev)));
           return b;
         });
         const bModes = cached("modes", JSON.stringify(hp), () => (nb ? withAshMainHeap((_, heap) => {
@@ -233,9 +274,10 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
           return heap.read(Float32Array, ptr, nb * 2 * H);
         }) : new Float32Array(4)));
         const bRoom = cached("room", room, () => {
-          const all = new Float32Array(Math.max(1, room.groups) * 4 * H);
-          room.spectra.forEach((x, g) => all.set(x, g * 4 * H));
-          return all;
+          if (!room.groups) return new Float32Array(4);
+          const b = scratch(room.groups * 16 * H, GPUBufferUsage.COPY_DST);
+          room.spectra.forEach((x, g) => stagePut(up, b, g * 16 * H, new Uint8Array(x.buffer, x.byteOffset, x.byteLength)));
+          return b;
         });
         const bSub = cached("sub", hasSub ? ex.engine_sub_revision() : "none", () => (hasSub ? withAshMainHeap((_, heap) => {
           const ptr = heap.out(Float32Array, 4 * H);
@@ -243,15 +285,18 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
           return heap.read(Float32Array, ptr, 4 * H);
         }) : new Float32Array(4)));
         const bSums = temp(scratch(eis.length * H * 4)), bAvg = temp(scratch(H * 4));
-        const avg = await submit(H * 4, (enc) => {
+        const result = submit(H * 4, (enc) => {
+          stageCopies(up, enc);
           encode(enc, spectrum, [bU, bY, gpu.twiddles, bModes, bRoom, bGroup, bSub, bSums], 129, eis.length);
           encode(enc, average, [bU, bSums, bAvg], Math.ceil(H / 64));
           return bAvg;
         });
+        stageRemap(up);
+        const avg = await result;
         if (!avg.every(Number.isFinite)) throw new Error("non-finite calibration result");
         return Float64Array.from(avg);
       } catch (err) {
-        ["cells", "modes", "room", "sub"].forEach(drop);
+        ["staging", "cells", "modes", "room", "sub"].forEach(drop);
         throw err;
       } finally {
         for (const b of own) b.destroy();
