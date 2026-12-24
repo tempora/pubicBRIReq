@@ -994,7 +994,7 @@
     }
 
     function upmix71StudioSynthRunning() {
-      return !!document.getElementById("ashSynthesizeBtn")?.disabled;
+      return ashGenerating > 0;
     }
 
     // Sole HRIR-grid builder, background-driven (panel interval) but gated

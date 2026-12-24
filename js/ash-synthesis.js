@@ -1,5 +1,6 @@
     // Result of the stages before the EQ design, kept for the next generation.
     let ashPrepared = null;
+    let ashGenerating = 0; // syntheses in progress
     // What the engine of the main-thread core currently holds.
     const ashEngineHolds = { grid: null, gridRevision: 0, room: null };
 
@@ -9,7 +10,7 @@
     function scheduleAshReuseRelease() {
       clearTimeout(ashReuseTimer);
       ashReuseTimer = setTimeout(() => {
-        if (document.getElementById("ashSynthesizeBtn")?.disabled) { scheduleAshReuseRelease(); return; }
+        if (ashGenerating) { scheduleAshReuseRelease(); return; }
         ashPrepared = ashTargetFirCache = null;
         ashEngineHolds.grid = ashEngineHolds.room = null;
         releaseAshDatasetCaches();
@@ -138,7 +139,9 @@
       // the main thread (the Tailwind observer re-scans on each mutation —
       // the top main-thread cost during generation in heap/CPU traces).
       // The final 100% update always flushes.
-      let lastProgDomAt = 0;
+      // Nothing is written in the first 100 ms: a DOM change queues a frame,
+      // which would run before the workers' replies.
+      let lastProgDomAt = tStart;
       let pendingProg = null;
       const flushProgDom = () => {
         if (!pendingProg) return;
@@ -160,7 +163,8 @@
       const db2mag = (v) => Math.pow(10.0, v / 20.0);
       const fs = 44100; // CN.FS — upstream synthesis rate, always
 
-      if (synBtn) synBtn.disabled = true;
+      ashGenerating++;
+      const busyTimer = setTimeout(() => { if (synBtn) synBtn.disabled = true; }, 100);
       try {
         const exportFs = parseInt(document.getElementById("ashSampleRateSelect").value, 10) || 44100;
         // Parameter domains mirror the upstream GUI widgets (clamps in __main__.py).
@@ -549,7 +553,8 @@
         console.error("ASH synthesis failed:", err);
         showToast(`ASH synthesis failed: ${err.message || err}`, "error");
       } finally {
-        if (synBtn) synBtn.disabled = false;
+        clearTimeout(busyTimer);
+        if (!--ashGenerating && synBtn?.disabled) synBtn.disabled = false;
         if (workerSession) workerSession.release();
         scheduleAshReuseRelease();
       }
@@ -761,7 +766,7 @@
       e.target.value = "";
     });
 
-    document.getElementById("ashSynthesizeBtn").addEventListener("click", synthesizeAsh4chBrir);
+    document.getElementById("ashSynthesizeBtn").addEventListener("click", () => { if (!ashGenerating) synthesizeAsh4chBrir(); });
 
     document.getElementById("ashExport4chBtn").addEventListener("click", async () => {
       if (!state.brirLoaded || !state.brirRawChannels) {
