@@ -365,6 +365,12 @@ impl Rfft64k {
         Complex::new(o[M / 2].re, -o[M / 2].im)
     }
 
+    /// Bins `from..to` (below 16384) of the half spectrum of `x` (zero-padded).
+    pub fn rfft_bins(&mut self, x: &[f32], from: usize, to: usize) -> impl Iterator<Item = Complex<f32>> + '_ {
+        unsafe { self.transform(x) };
+        (from..to).map(|k| self.post1(k).0)
+    }
+
     /// `x` (zero-padded) -> half spectrum `spec[0..=32768]`.
     pub fn rfft(&mut self, x: &[f32], spec: &mut [Complex<f32>]) {
         let spec = &mut spec[..M + 1];

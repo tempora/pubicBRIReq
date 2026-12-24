@@ -20,6 +20,8 @@ mod fft;
 mod grid;
 mod parametric;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod room;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod rfft64k;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod engine;
@@ -220,6 +222,16 @@ pub extern "C" fn pairs_load(
     sess().pairs.as_ptr() as usize
 }
 
+/// Peak-align 44.1 kHz measurements into `out_ptr`, `[n][2][256]`, without
+/// touching the resident ones.
+#[no_mangle]
+pub extern "C" fn align_pairs(ir_ptr: usize, n: i32, n_recv: i32, ir_len: i32, keep: i32, lp_ptr: usize, lp_nsec: i32, out_ptr: usize) {
+    let (n, nr, len) = (n32(n), n32(n_recv), n32(ir_len));
+    unsafe {
+        sess().align_pairs(sl_f32_c(ir_ptr, n * nr * len), nr, len, n32(keep), sl_f64_c(lp_ptr, n32(lp_nsec) * 5), None, sl_f32(out_ptr, n * 2 * HRIR));
+    }
+}
+
 /// Weighted dB sum over the resident cells, `[32769]`.
 #[no_mangle]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -275,6 +287,27 @@ pub extern "C" fn engine_room_ptr(groups: i32, nfft: i32, group_ptr: usize, gain
     e.sample.clear();
     e.sample.resize(e.nfft, 0.0);
     e.room.as_mut_ptr() as usize
+}
+
+/// Like `engine_room_ptr`, but the room and `engine_sample_ptr()` keep old
+/// contents: the caller writes every sample, then calls `engine_room_gain`.
+#[no_mangle]
+pub extern "C" fn engine_room_alloc(groups: i32, nfft: i32, group_ptr: usize) -> usize {
+    let e = &mut sess().engine;
+    e.nfft = n32(nfft);
+    e.group = unsafe { std::slice::from_raw_parts(group_ptr as *const u8, AZIMS) }.to_vec();
+    e.room.resize(n32(groups) * 2 * e.nfft, 0.0);
+    e.sample_band.clear();
+    e.sample.resize(e.nfft, 0.0);
+    e.room.as_mut_ptr() as usize
+}
+
+/// Set the room normalization and apply it to the sample.
+#[no_mangle]
+pub extern "C" fn engine_room_gain(gain: f64) {
+    let e = &mut sess().engine;
+    e.room_gain = gain;
+    e.sample.iter_mut().for_each(|v| *v = (*v as f64 * gain) as f32);
 }
 
 /// `[nfft]`: normalized left-ear room at azimuth 30 before the high-pass; fill it after
@@ -426,6 +459,42 @@ pub extern "C" fn engine_render(dirs_ptr: usize, n_dirs: i32, crop: i32, legacy_
 #[no_mangle]
 pub extern "C" fn engine_out_ptr() -> usize {
     sess().chain.out.as_ptr() as usize
+}
+
+/// One room pair `[2][nfft]`, zero from `len` on, in place (see room.rs).
+/// `spec_ptr` `[2][32769]` complex and `sample_ptr` `[nfft]` may be 0. Writes
+/// `[dB sum, bin count, length of the result]`.
+#[no_mangle]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn room_pair(
+    pair_ptr: usize,
+    nfft: i32,
+    len: i32,
+    fade_ptr: usize,
+    fade_len: i32,
+    fade_start: i32,
+    delay: i32,
+    sos_ptr: usize,
+    nsec: i32,
+    fb: i32,
+    spec_ptr: usize,
+    sample_ptr: usize,
+    out_ptr: usize,
+) {
+    let n = n32(nfft);
+    unsafe {
+        let p = room::RoomParams {
+            fade: sl_f64_c(fade_ptr, n32(fade_len)),
+            fade_start: n32(fade_start),
+            delay: n32(delay),
+            sos: sl_f64_c(sos_ptr, n32(nsec) * 5),
+            fb: fb != 0,
+        };
+        let spec = if spec_ptr == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(spec_ptr as *mut Complex<f32>, 2 * DF_HALF) };
+        let (sum, count, end) = sess().room_pair(sl_f32(pair_ptr, 2 * n), n32(len).min(n), &p, spec, sl_f32(sample_ptr, n));
+        sl_f64(out_ptr, 3).copy_from_slice(&[sum, count as f64, end as f64]);
+    }
 }
 
 /// Worker: high-pass one room pair in place (`nsec` 0 = none) and write both

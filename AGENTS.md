@@ -51,6 +51,7 @@ respectfully if a request rests on a wrong premise.
 | Realtime WASM engine (briq program compiler + worklet bridge) | `js/briq-worklet.js`, `js/briq-program.js`, processor `js/briq-processor.js`; Rust core `native/briq/`, built to `vendor/briq/` |
 | ASH catalog/SOFA/EQ-FIR fetching, sinc resampling | `js/ash-toolset.js` |
 | ASH synthesis pipeline (must follow upstream order — see its header comment) | `js/ash-synthesis.js` |
+| Shared-memory grid/room jobs (page and workers claim them from one batch and write into the main core; needs cross-origin isolation, which `sw.js` provides from the second load on, else the worker messages are used) | `js/ash-shared-jobs.js`, posted from `js/ash-worker-pool.js` |
 | ASH worker pool/session (elev-partitioned, order-preserving) + worker grid build | `js/ash-worker-pool.js` (loaded after `ash-synthesis.js`; `ash-worker.js` is the worker script, **not** a page `<script>`) |
 | App-shell disk cache (service worker: cache-first for `?v=`-versioned scripts/WASM, SWR for unversioned vendor assets; `APP_ASSET_V` must stay in sync with the `index.html` cache-buster, bump both together) | `sw.js` (repo root, registered inline in `index.html`) |
 | ASH worker glue — instantiates the ash-core WASM core (mandatory; no JS DSP kernels in the worker); imports no page scripts (design shims call ash-core exports) | `js/ash-worker.js` |

@@ -1034,6 +1034,7 @@
                 ashParsedRoomPut(roomKey, roomNpy);
               }
               ashState.loadedRoomIr = { id: sp.id, name: sp.name, fs: roomNpy.fs, rt60: sp.rt60, channels: roomNpy.fourCh, isAshNpy: true, sectors: roomNpy.sectors || null, ashParsedKey: roomKey };
+              stageAshSharedSources();
               pill.textContent = `ASH NPY (${roomNpy.numFrames} smp)`;
               showToast(`Fetched ASH-Toolset room: ${sp.name}`, "success");
               return;
@@ -1133,6 +1134,7 @@
           sofa.loadedListenerKey = `${listener.id}|${cand.kind}`;
           sofa.ashParsedKey = parsedKey;
           ashState.loadedListenerSofa = sofa;
+          stageAshSharedSources();
           const tag = cand.kind === "npy" ? "NPY" : "SOFA";
           pill.textContent = `${tag} Loaded (${sofa.irLen} smp)`;
           const prov = cand.kind === "npy"
@@ -1427,9 +1429,10 @@
     }
     // Same, as the cached (read-only) `flat` [elev][azim][ear][256].
     // `opts.workerSession` may be a function; it is called only on a miss.
+    const ashGridKey = (opts) => JSON.stringify([opts.dirFixUi, Boolean(opts.preprocessed),
+      opts.lfSuppression ? [opts.suppCutoffHz, Boolean(opts.suppZeroPhase)] : null]);
     async function ashHrirGridFlat(src, opts) {
-      const key = JSON.stringify([opts.dirFixUi, Boolean(opts.preprocessed),
-        opts.lfSuppression ? [opts.suppCutoffHz, Boolean(opts.suppZeroPhase)] : null]);
+      const key = ashGridKey(opts);
       if (!ashGridCache || ashGridCache.src !== src || ashGridCache.key !== key) {
         ashGridCache = { src, key, built: await buildAshHrirGridFromSofa(src, opts) };
       }

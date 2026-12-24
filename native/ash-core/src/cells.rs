@@ -30,11 +30,16 @@ fn step(sos: &[f64], z: &mut [f64], mut x: f64) -> f64 {
 
 /// Samples until every mode of the cascade has decayed by 260 dB.
 pub fn ring_len(sos: &[f64]) -> usize {
+    decay_len(sos, 30.0).clamp(HRIR, N - HRIR)
+}
+
+/// Samples until every mode of the cascade has decayed by `nepers`.
+pub fn decay_len(sos: &[f64], nepers: f64) -> usize {
     let radius = sos.chunks_exact(5).fold(0.0f64, |m, s| {
         let q = s[3] * s[3] - 4.0 * s[4];
         m.max(if q < 0.0 { s[4].sqrt() } else { (s[3].abs() + q.sqrt()) / 2.0 })
     });
-    ((-30.0 / radius.ln()) as usize).clamp(HRIR, N - HRIR)
+    (-nepers / radius.ln()) as usize
 }
 
 use lanes::{add, load, mul, splat, store, transpose, unpack, V};

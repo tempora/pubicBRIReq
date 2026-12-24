@@ -7,18 +7,20 @@
  * worker makes same-origin versioned assets (scripts with ?v=, vendor WASM,
  * fonts) cache-first from disk: repeat loads and worker importScripts are
  * local and deterministic. Unversioned vendor assets use
- * stale-while-revalidate. Navigations are never intercepted (fresh HTML
- * per deploy) and cross-origin ASH datasets are left to the IndexedDB
+ * stale-while-revalidate. Navigations always go to the network (fresh HTML
+ * per deploy). Same-origin responses get the headers for cross-origin
+ * isolation, which js/ash-shared-jobs.js needs for shared memory; the first
+ * visit runs without them. Cross-origin ASH datasets are left to the IndexedDB
  * dataset caches in js/ash-toolset.js.
  *
  * Nothing is retained in memory for speed: Cache Storage is disk-backed,
  * the worker process is browser-terminated when idle, and the ASH worker
- * pool lifecycle in js/ash-worker-pool.js is unchanged (10 s idle teardown).
+ * pool in js/ash-worker-pool.js ends two minutes after its last use.
  *
  * Keep APP_ASSET_V in sync with the `?v=` cache-buster on the script tags
  * in index.html; bump both together on every JS/WASM change.
  */
-const APP_ASSET_V = "20261224-24";
+const APP_ASSET_V = "20261224-25";
 const APP_CACHE = `mybrir-app-${APP_ASSET_V}`;
 // "ash-core-v2" is owned by js/ash-worker-pool.js/js/ash-worker.js (fetch-controlled WASM cache) and
 // must survive service-worker updates.
@@ -39,7 +41,7 @@ const PRECACHE_PATHS = [
   "js/briq-worklet.js",
   "js/mushra-loudness-and-generation.js", "js/mushra-audition.js",
   "js/ash-catalog.js", "js/ash-toolset.js", "js/ash-synthesis.js",
-  "js/ash-worker-pool.js", "js/ash-webgpu.js", "js/ui-tabs.js", "js/theme.js",
+  "js/ash-shared-jobs.js", "js/ash-worker-pool.js", "js/ash-webgpu.js", "js/ui-tabs.js", "js/theme.js",
   "js/undo-redo.js", "js/preset-library.js", "js/intro-screen.js",
   "js/upmix71.js", "js/upmix71-synth.js", "js/ash-worker.js",
   "vendor/ash-core/ash-core-simd.wasm",
@@ -68,13 +70,24 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
+function isolated(res) {
+  if (!res || res.type === "opaqueredirect" || res.type === "error") return res;
+  const headers = new Headers(res.headers);
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Embedder-Policy", "credentialless");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   let url;
   try { url = new URL(req.url); } catch (_) { return; }
   if (url.origin !== self.location.origin) return;
-  if (req.mode === "navigate") return;
+  if (req.mode === "navigate") {
+    event.respondWith(fetch(req).then(isolated));
+    return;
+  }
   const path = url.pathname;
   if (path === "/sw.js" || path.endsWith("/sw.js")) return;
   const cacheable =
@@ -88,17 +101,17 @@ self.addEventListener("fetch", (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(APP_CACHE);
     const hit = await cache.match(req);
-    if (hit && versioned) return hit; // ?v= assets are immutable per deploy
+    if (hit && versioned) return isolated(hit); // ?v= assets are immutable per deploy
     if (hit) {
       // Stale-while-revalidate for unversioned vendor assets.
       const network = fetch(req).then((res) => {
         if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
       }).catch(() => {});
       event.waitUntil(network);
-      return hit;
+      return isolated(hit);
     }
     const res = await fetch(req);
     if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
-    return res;
+    return isolated(res);
   })());
 });

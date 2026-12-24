@@ -785,6 +785,36 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     raw.forEach((x, c) => { for (let i = 0; i < irLen; i++) { const from = i - (58 - peak); if (from >= 0 && from < irLen) refCells[(m * 2 + c) * 256 + i] = x[from]; } });
   }
   check("pairs_load", resident(), refCells, -120);
+  {
+    const I = allocWrite(Float32Array, ir), L = allocWrite(Float64Array, new Float64Array([0.3, 0.4, 0.1, -0.9, 0.2])), O = allocOut(Float32Array, n * 512);
+    ex.align_pairs(I.ptr, n, 2, irLen, irLen, L.ptr, 1, O.ptr);
+    checkExact("align_pairs vs pairs_load", O.read(), resident());
+    free(I); free(L); free(O);
+  }
+
+  // One room pair in a single call vs the separate full-length stages.
+  for (const [name, nfft, len, fadeStart, fadeLen, fb] of [["early fade", 65536, 58275, 20947, 3999, 1], ["late fade", 65536, 65536, 58982, 6554, 1], ["causal", 65536, 40000, 58982, 6554, 0], ["131072", 131072, 110000, 117964, 13108, 1]]) {
+    const sos = [0.541, 1.306].flatMap((q) => { const K = Math.tan(Math.PI * 105 / 44100), m = 1 / (1 + K / q + K * K); return [m, -2 * m, m, 2 * (K * K - 1) * m, (1 - K / q + K * K) * m]; });
+    const src = new Float32Array(2 * nfft);
+    for (let c = 0; c < 2; c++) for (let i = 0; i < len; i++) src[c * nfft + i] = rnd() * Math.exp(-i / 8000);
+    const fade = Float64Array.from({ length: fadeLen }, (_, i) => 0.5 + 0.5 * Math.cos(Math.PI * (i + 1) / (fadeLen + 1)));
+    const win = new Float64Array(nfft).fill(1, 0, fadeStart);
+    win.set(fade, fadeStart);
+    const A = allocWrite(Float32Array, src), B = allocWrite(Float32Array, src), S = allocWrite(Float64Array, Float64Array.from(sos));
+    const W = allocWrite(Float64Array, win), F = allocWrite(Float64Array, fade), OA = allocOut(Float64Array, 2), OB = allocOut(Float64Array, 3);
+    const XA = allocOut(Float32Array, 4 * 32769), XB = allocOut(Float32Array, 4 * 32769), D = allocOut(Float32Array, nfft);
+    ex.normalize_band_db_sum(A.ptr, 2, nfft, 10000, nfft, 44100, 600, 1400, OA.ptr);
+    for (let c = 0; c < 2; c++) ex.fade_delay_inplace(A.ptr + c * nfft * 4, nfft, W.ptr, nfft, 22);
+    const dry = new Float32Array(ex.memory.buffer, A.ptr, nfft).slice();
+    ex.room_filter(A.ptr, nfft, S.ptr, 2, fb, XA.ptr);
+    ex.room_pair(B.ptr, nfft, len, F.ptr, fadeLen, fadeStart, 22, S.ptr, 2, fb, XB.ptr, D.ptr, OB.ptr);
+    const all = (a) => new Float32Array(ex.memory.buffer, a.ptr, 2 * nfft).slice();
+    check(`room_pair ${name}: samples`, all(B), all(A), -140);
+    check(`room_pair ${name}: spectra`, XB.read().slice(), XA.read().slice(), -130);
+    checkExact(`room_pair ${name}: unfiltered left ear`, D.read(), dry);
+    check(`room_pair ${name}: level sums`, OB.read().slice(0, 2), OA.read().slice(), -200);
+    for (const a of [A, B, S, W, F, OA, OB, XA, XB, D]) free(a);
+  }
 
   const weight = Int32Array.from({ length: n }, (_, i) => 1 + (i % 3));
   const W = allocWrite(Int32Array, weight), O = allocOut(Float32Array, 32769);

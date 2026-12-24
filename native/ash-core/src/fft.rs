@@ -271,7 +271,7 @@ impl FftCache {
     }
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn rfft64k(&mut self) -> &mut crate::rfft64k::Rfft64k {
+    pub fn rfft64k(&mut self) -> &mut crate::rfft64k::Rfft64k {
         let planner = &mut self.c_planner;
         self.rfft64k
             .get_or_insert_with(|| Box::new(crate::rfft64k::Rfft64k::new(planner)))

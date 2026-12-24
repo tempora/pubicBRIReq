@@ -75,6 +75,30 @@ async function fetchWasmBytes(url) {
   return await res.arrayBuffer();
 }
 
+// The module with its memory declared shared, so that workers can read and
+// write the main core's buffers. Only the main thread runs code on them.
+function ashWithSharedMemory(bytes) {
+  const src = new Uint8Array(bytes);
+  let at = 8;
+  const uleb = () => {
+    let v = 0, shift = 0, b;
+    do { b = src[at++]; v += (b & 127) * 2 ** shift; shift += 7; } while (b & 128);
+    return v;
+  };
+  const enc = (v) => { const out = []; do { out.push((v & 127) | (v > 127 ? 128 : 0)); v = Math.floor(v / 128); } while (v); return out; };
+  while (at < src.length) {
+    const start = at, id = src[at++], size = uleb(), end = at + size;
+    if (id === 5) {
+      at += 2; // one memory, flags
+      const section = [1, 3, ...enc(uleb()), ...enc(65536)];
+      return new Blob([src.subarray(0, start), Uint8Array.of(5, section.length, ...section), src.subarray(end)], { type: "application/wasm" });
+    }
+    at = end;
+  }
+  throw new Error("ash-core has no memory section");
+}
+const ashCanShare = () => Boolean(globalThis.crossOriginIsolated && typeof SharedArrayBuffer === "function" && Atomics.waitAsync);
+
 function initAshMainCore() {
   if (ashMainCoreState.ex) return Promise.resolve(ashMainCoreState.ex);
   // Re-instantiate after an idle drop (session.release): the compiled
@@ -100,7 +124,8 @@ function initAshMainCore() {
         const file = "ash-core-simd.wasm";
         const qs = ASH_WORKER_SCRIPT_VERSION ? `?v=${ASH_WORKER_SCRIPT_VERSION}` : "";
         const url = new URL(`vendor/ash-core/${file}${qs}`, document.baseURI).href;
-        const res = await fetchWasmResponse(url);
+        let res = await fetchWasmResponse(url);
+        if (ashCanShare()) res = new Response(ashWithSharedMemory(await res.arrayBuffer()));
         let mod;
         if (typeof WebAssembly.compileStreaming === "function") {
           try { mod = await WebAssembly.compileStreaming(res.clone()); } catch (_) { mod = null; }
@@ -117,12 +142,7 @@ function initAshMainCore() {
         ex.init();
         ashMainCoreState.mod = mod;
         ashMainCoreState.ex = ex;
-        // Share the compiled module with any already-spawned workers
-        if (ashWorkerPool.recs) {
-          for (const rec of ashWorkerPool.recs) {
-            if (!rec.failed) { try { rec.w.postMessage({ type: "initWasmModule", module: mod }); } catch (_) {} }
-          }
-        }
+        for (const rec of ashWorkerPool.recs || []) rec.share();
         return ex;
       } catch (err) {
         ashMainCoreState.failed = true;
@@ -1026,7 +1046,7 @@ async function parseNpyMainWasm(arrayBuffer) {
     const rc = ex.npy_info(inPtr, bytes.byteLength, metaPtr, descrPtr, 32);
     const meta = new Float64Array(ex.memory.buffer, metaPtr, 16);
     const descrLen = Math.min(32, meta[5] | 0);
-    const descr = new TextDecoder("latin1").decode(new Uint8Array(ex.memory.buffer, descrPtr, descrLen));
+    const descr = new TextDecoder("latin1").decode(new Uint8Array(ex.memory.buffer, descrPtr, descrLen).slice());
     if (rc === 1) throw new Error("Invalid NPY file header.");
     if (rc === 2) throw new Error("Unsupported NPY header format.");
     if (rc === 4) throw new Error("Invalid NPY data length.");
@@ -1190,16 +1210,14 @@ function terminateAshWorkerPool() {
 }
 function scheduleAshPoolTeardown() {
   cancelAshPoolTeardown();
-  // Short 3 s linger: worker WASM arenas only grow, so holding the pool
-  // resident costs hundreds of MB of process footprint. Cold respawn is
-  // now disk-instant (Cache Storage / service worker) and session spawn
-  // overlaps listener staging, so back-to-back generations stay fast.
+  // As long as the reuse caches (scheduleAshReuseRelease): a generation
+  // that has to start the workers takes several times as long.
   ashPoolIdleTimer = setTimeout(() => {
     ashPoolIdleTimer = null;
     // A live session owns the pool — retry later instead of killing it.
     if ((ashWorkerPool.activeSessions || 0) > 0) { scheduleAshPoolTeardown(); return; }
     terminateAshWorkerPool();
-  }, 3000);
+  }, 120000);
 }
 function spawnAshWorker() {
   const url = `js/ash-worker.js${ASH_WORKER_SCRIPT_VERSION ? `?v=${ASH_WORKER_SCRIPT_VERSION}` : ""}`;
@@ -1229,15 +1247,16 @@ function spawnAshWorker() {
   };
   w.onerror = (e) => rejectAll(new Error((e && e.message) || "ASH worker error"));
   w.onmessageerror = () => rejectAll(new Error("ASH worker message error"));
-  if (ashMainCoreState.mod) {
-    try { w.postMessage({ type: "initWasmModule", module: ashMainCoreState.mod }); } catch (_) {}
-  } else if (ashMainCoreState.ready) {
-    ashMainCoreState.ready.then(() => {
-      if (!rec.failed && ashMainCoreState.mod) {
-        try { w.postMessage({ type: "initWasmModule", module: ashMainCoreState.mod }); } catch (_) {}
-      }
-    }).catch(() => {});
-  }
+  const share = () => {
+    if (rec.failed || !ashMainCoreState.mod) return;
+    try {
+      w.postMessage({ type: "initWasmModule", module: ashMainCoreState.mod });
+      const ptr = ashSharedControl();
+      if (ptr) w.postMessage({ type: "sharedJobs", memory: ashMainCoreState.ex.memory, ptr });
+    } catch (_) {}
+  };
+  rec.share = share;
+  if (ashMainCoreState.ex) share();
   return rec;
 }
 function ensureAshWorkerRecords(limit) {
@@ -1284,6 +1303,136 @@ function ashWorkerCall(rec, msg, onProgress, transfer) {
       reject(err);
     }
   });
+}
+
+// ---- Shared-memory grid and room jobs (js/ash-shared-jobs.js). `sources`:
+// copies of the loaded datasets in the main core's memory, `buffers`: reused
+// between batches.
+const ashShared = { ctl: 0, sources: {}, buffers: {}, broken: false };
+
+// Address of the control block, 0 if the page cannot share memory.
+function ashSharedControl() {
+  const ex = ashMainCoreState.ex;
+  if (!ex || ashShared.broken || !ashCanShare() || !(ex.memory.buffer instanceof SharedArrayBuffer)) return 0;
+  if (!ashShared.ctl) {
+    ashShared.ctl = ex.alloc_bytes(ASH_JOB_CTL_WORDS * 4);
+    const ctl = new Int32Array(ex.memory.buffer, ashShared.ctl, ASH_JOB_CTL_WORDS);
+    for (const slot of Object.values(ASH_JOB_SLOTS)) ctl[slot] = ASH_JOB_CLOSED;
+  }
+  return ashShared.ctl;
+}
+
+// `chunks` back to back in the main core's memory, kept for as long as `ref`
+// (the dataset) stays the same.
+function ashSharedSource(name, ref, chunks) {
+  const ex = ashMainCoreState.ex, held = ashShared.sources[name];
+  if (held && held.ref === ref) return held.ptr;
+  if (held) ex.free_bytes(held.ptr, held.bytes);
+  const bytes = 4 * chunks.reduce((n, c) => n + c.length, 0), ptr = ex.alloc_bytes(bytes);
+  let at = ptr;
+  for (const c of chunks) {
+    new Float32Array(ex.memory.buffer, at, c.length).set(c);
+    at += 4 * c.length;
+  }
+  ashShared.sources[name] = { ref, ptr, bytes };
+  return ptr;
+}
+function ashSharedRoomSource(room) {
+  const s = room && room.sectors;
+  if (!s || !s.length || s.length > 64 || (room.fs && room.fs !== 44100)) return 0;
+  const len = s[0][0].length;
+  return s.every((pair) => pair.length === 2 && pair.every((c) => c.length === len)) && ashSharedSource("room", s, s.flat());
+}
+function ashSharedGridSource(sofa) {
+  return sofa.irFlat instanceof Float32Array && ashSharedSource("grid", sofa.irFlat, [sofa.irFlat]);
+}
+// Copy freshly loaded datasets ahead of the next generation.
+function stageAshSharedSources() {
+  if (!ashSharedControl()) return;
+  ashSharedRoomSource(ashState.loadedRoomIr);
+  if (ashState.loadedListenerSofa?.ashPreprocessed) ashSharedGridSource(ashState.loadedListenerSofa);
+  scheduleAshReuseRelease();
+}
+function releaseAshSharedSources() {
+  const ex = ashMainCoreState.ex, own = ashShared.buffers;
+  for (const s of Object.values(ashShared.sources)) ex.free_bytes(s.ptr, s.bytes);
+  for (const name of Object.keys(own)) { ex.free_bytes(own[name].ptr, own[name].bytes); delete own[name]; }
+  ashShared.sources = {};
+}
+
+// Hand out `count` jobs of a slot; runAshSharedJobs() completes them.
+function postAshSharedJobs(slot, names, args, count) {
+  const ex = ashMainCoreState.ex;
+  const ctl = new Int32Array(ex.memory.buffer, ashShared.ctl, ASH_JOB_CTL_WORDS);
+  names.forEach((k, i) => { ctl[slot + 4 + i] = args[k]; });
+  ctl[1] = ex.memory.buffer.byteLength / 65536;
+  ctl[slot + 3] = 0;
+  Atomics.store(ctl, slot + 2, 0);
+  Atomics.store(ctl, slot + 1, count);
+  Atomics.store(ctl, slot, 0); // open for claims from here on
+  Atomics.add(ctl, 0, 1);
+  Atomics.notify(ctl, 0);
+}
+// The main thread works through the open slots too and then waits for the
+// workers without returning to the event loop: at most one job's length.
+function runAshSharedJobs() {
+  const ex = ashMainCoreState.ex;
+  const ctl = new Int32Array(ex.memory.buffer, ashShared.ctl, ASH_JOB_CTL_WORDS);
+  ashRunSharedJobs(ex, ashShared.buffers, ex.memory, ctl);
+  const limit = performance.now() + 2000;
+  for (const slot of Object.values(ASH_JOB_SLOTS)) {
+    if (!ctl[slot + 1]) continue;
+    while (Atomics.load(ctl, slot + 2) < ctl[slot + 1]) {
+      if (performance.now() > limit) { ashShared.broken = true; throw new Error("ASH shared jobs timed out"); }
+    }
+    Atomics.store(ctl, slot, ASH_JOB_CLOSED);
+    ctl[slot + 1] = 0;
+    if (ctl[slot + 3]) { ashShared.broken = true; throw new Error("ASH shared job failed"); }
+  }
+}
+
+// Room jobs for stageAshRoom, straight into the engine. Returns a function to
+// call after runAshSharedJobs(), or null if the room needs the message path.
+function postAshSharedRoom(room, p, hp, wantSpectra) {
+  const src = ashSharedControl() && ashSharedRoomSource(room);
+  if (!src) return null;
+  const ex = ashMainCoreState.ex, groups = room.sectors.length, half = 4 * 32769;
+  const put = (name, arr) => {
+    const ptr = ashJobBuffer(ex, ashShared.buffers, name, Math.max(8, arr.byteLength));
+    new arr.constructor(ex.memory.buffer, ptr, arr.length).set(arr);
+    return ptr;
+  };
+  const groupOfAz = Uint8Array.from(ASH_GRID_AZIMS, (az) => ashRoomSectorIdx(az, groups));
+  const { fade, fadeStart } = ashFadeTransition(p.fadeWin);
+  const sos = Float64Array.from((hp ? hp.sos : []).flatMap((s) => [s.b0, s.b1, s.b2, s.a1, s.a2]));
+  const dst = ex.engine_room_alloc(groups, p.nFft, put("roomGroups", groupOfAz));
+  const sums = put("roomSums", new Float64Array(2 * groups));
+  const spec = wantSpectra ? ashJobBuffer(ex, ashShared.buffers, "roomSpectra", groups * 4 * half) : 0;
+  postAshSharedJobs(ASH_JOB_SLOTS.room, ASH_ROOM_ARGS, {
+    src, srcLen: room.sectors[0][0].length, nFft: p.nFft, dst, spec, sample: ex.engine_sample_ptr(), sampleGroup: groupOfAz[6], sums,
+    fade: put("roomFade", fade), fadeLen: fade.length, fadeStart, delay: p.erDelaySmp, sos: put("roomSos", sos), nSec: sos.length / 5, fb: hp && hp.fb ? 1 : 0
+  }, groups);
+  return () => {
+    const mem = ex.memory.buffer, s = new Float64Array(mem, sums, 2 * groups);
+    const gain = ashRoomGain(Array.from({ length: groups }, (_, g) => ({ sumDb: s[2 * g], count: s[2 * g + 1] })));
+    ex.engine_room_gain(gain);
+    return { groupOfAz, groups, gain, spectra: spec ? Array.from({ length: groups }, (_, g) => new Float32Array(mem, spec + g * 4 * half, half)) : null };
+  };
+}
+
+// The same for a precompiled grid: its result is a view of the engine's grid.
+function postAshSharedGrid(sofa, opts) {
+  if (!ashSharedControl() || sofa.fs !== 44100 || !ashIsStandardGrid(sofa, opts)) return null;
+  const src = ashSharedGridSource(sofa), lp = designButterworthMainWasm(10000, 44100, 8, false);
+  if (!src || !lp) return null;
+  const ex = ashMainCoreState.ex, dirs = sofa.nMeasurements, perJob = 24;
+  const lpPtr = ashJobBuffer(ex, ashShared.buffers, "gridLp", lp.length * 40);
+  new Float64Array(ex.memory.buffer, lpPtr, lp.length * 5).set(lp.flatMap((s) => [s.b0, s.b1, s.b2, s.a1, s.a2]));
+  const dst = ex.engine_grid_ptr();
+  postAshSharedJobs(ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, {
+    src, dirs, perJob, nRecv: sofa.nReceivers, irLen: sofa.irLen, keep: Math.min(ASH_TOTAL_SAMPLES_HRIR, sofa.irLen), lp: lpPtr, nSec: lp.length, dst
+  }, Math.ceil(dirs / perJob));
+  return () => ({ flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null });
 }
 
 // Workers hold one session's grid/room/EQ state, so concurrent sessions (a
@@ -1420,12 +1569,7 @@ function createAshWorkerSession(maxWorkers) {
       // sums of normalize_brir_band before the fade, and the pair's interleaved
       // 65536-point half spectra if wanted. Takes over the pairs' buffers.
       filterRooms(pairs, p, hp, wantSpectra) {
-        // Structured cloning a subarray copies the whole backing buffer.
-        // Send only the transition between the constant one and zero runs.
-        let fadeStart = 0, end = p.fadeWin.length;
-        while (fadeStart < end && p.fadeWin[fadeStart] === 1) fadeStart++;
-        while (end > fadeStart && p.fadeWin[end - 1] === 0) end--;
-        const fade = p.fadeWin.slice(fadeStart, end);
+        const { fade, fadeStart } = ashFadeTransition(p.fadeWin);
         return Promise.all(pairs.map((pair, g) => ashWorkerCall(session.recs[g % session.recs.length], {
           type: "roomFilter", pair, fade, fadeStart, delay: p.erDelaySmp, sos: hp ? hp.sos : [], fb: Boolean(hp && hp.fb), wantSpectra
         }, undefined, [pair.buffer])));
@@ -1505,6 +1649,26 @@ function ashGridFromFlat(flat) {
   return grid;
 }
 
+// The part of a fade window between its leading ones and trailing zeros, as a
+// copy: cloning a subarray would send the whole window.
+function ashFadeTransition(win) {
+  let fadeStart = 0, end = win.length;
+  while (fadeStart < end && win[fadeStart] === 1) fadeStart++;
+  while (end > fadeStart && win[end - 1] === 0) end--;
+  return { fadeStart, fade: win.slice(fadeStart, end) };
+}
+
+// Precompiled grid whose measurements already are the elevation/azimuth order.
+function ashIsStandardGrid(src, opts) {
+  const nAz = ASH_GRID_AZIMS.length, p = src.sourcePositions;
+  return Boolean(opts.preprocessed) && !ashFixKindOf(ashDirFixFromUi(opts.dirFixUi))[0] &&
+    src.irFlat instanceof Float32Array && src.nMeasurements === ASH_GRID_ELEVS.length * nAz &&
+    ASH_GRID_ELEVS.every((el, e) => ASH_GRID_AZIMS.every((az, a) => {
+      const i = (e * nAz + a) * 3;
+      return p[i] === az && p[i + 1] === el;
+    }));
+}
+
 // SOFA direction fix -> [kind, azimuth offset, elevation offset] of
 // native/ash-core/src/grid.rs nearest_grid.
 function ashFixKindOf(fix) {
@@ -1533,14 +1697,8 @@ async function buildAshHrirGridDatasetWorker(src, opts, session) {
   if (!lp || !plan) throw new Error("ash-core unavailable (grid filters)");
   let keep = Math.min(ASH_TOTAL_SAMPLES_HRIR, irLen);
   if (src.fs !== 44100) keep = roundHalfEven((keep * 44100) / src.fs);
-  // The standard precompiled grid is already in elevation/azimuth order.
-  // Verify every coordinate before sending contiguous shards for alignment.
   const fix = ashFixKindOf(ashDirFixFromUi(opts.dirFixUi));
-  if (opts.preprocessed && !fix[0] && src.irFlat instanceof Float32Array && src.nMeasurements === nDirs &&
-      ASH_GRID_ELEVS.every((el, e) => ASH_GRID_AZIMS.every((az, a) => {
-        const i = (e * ASH_GRID_AZIMS.length + a) * 3;
-        return positions[i] === az && positions[i + 1] === el;
-      }))) {
+  if (ashIsStandardGrid(src, opts)) {
     const flat = new Float32Array(nDirs * pairLen);
     const recs = session.recs;
     const per = nRecv * irLen, count = recs.length;
@@ -1682,7 +1840,7 @@ function prefetchAshEqSub() {
 // never generate. Sessions top the pool up to the full target on demand.
 // Also triggered by Generate-button intent (pointerdown/focus) so a click
 // that lands before the idle callback still overlaps the spawn. The pool
-// lifecycle is a short 3 s idle teardown): speed after a hard reload
+// ends two minutes after its last use: speed after a hard reload
 // comes from the disk caches (Cache Storage / service worker / IDB), not
 // from retaining workers.
 function prewarmAshWorkers() {

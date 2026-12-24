@@ -14,6 +14,7 @@
         ashPrepared = ashTargetFirCache = null;
         ashEngineHolds.grid = ashEngineHolds.room = null;
         releaseAshDatasetCaches();
+        releaseAshSharedSources();
         // Reloaded from the parsed IDB cache (or the persisted user blob).
         releaseSofaIr(ashState.loadedListenerSofa);
         releaseSofaIr(ashState.loadedRoomIr?.sofa);
@@ -65,15 +66,54 @@
     // { sos, fb } or null). The normalization only scales, so its factor `gain`
     // is found alongside and applied last. `spectra`: also keep each pair's half
     // spectra for WebGPU. `room` null = none.
+    const ashRoomKey = (room, p, hp) =>
+      JSON.stringify([p.nFft, p.fadeStartMs, p.erDelaySmp, room && !room.sectors ? [p.flAzDeg, p.frAzDeg] : null, hp]);
+    // Factor of normalize_brir_band from the dB sums of the pairs.
+    function ashRoomGain(sums) {
+      const dirs = sums.reduce((n, r) => n + r.count, 0);
+      return dirs ? 1 / Math.max(1e-12, Math.pow(10, sums.reduce((s, r) => s + r.sumDb, 0) / dirs / 20)) : 1;
+    }
+
+    // Build a new grid and room in shared memory, as far as the page and the
+    // datasets allow; ashHrirGridFlat and stageAshRoom then find them ready.
+    async function buildAshShared(sofa, gridOpts, room, p, hp, spectra, workers) {
+      if (!ashSharedControl()) return;
+      const cached = ashGridCache, gridKey = ashGridKey(gridOpts);
+      const newGrid = !(cached && cached.src === sofa && cached.key === gridKey);
+      const held = ashEngineHolds.room, roomKey = ashRoomKey(room, p, hp);
+      const newRoom = room && !(held && held.room === room && held.key === roomKey && (held.spectra || !spectra));
+      if (newGrid) await ensureSofaIrLoaded(sofa);
+      if (newRoom) await ensureRoomSectorsLoaded(room);
+      if (newGrid || newRoom) workers();
+      // No await from here on: the engine's buffers are being rewritten.
+      const finishRoom = newRoom && postAshSharedRoom(room, p, hp, spectra);
+      if (finishRoom) ashEngineHolds.room = null;
+      const finishGrid = newGrid && postAshSharedGrid(sofa, gridOpts);
+      if (finishGrid) ashGridCache = ashEngineHolds.grid = null;
+      if (!finishRoom && !finishGrid) return;
+      try {
+        runAshSharedJobs();
+      } catch (err) {
+        console.warn("Shared-memory build failed, using messages:", err);
+        return;
+      }
+      if (finishRoom) ashEngineHolds.room = { room, key: roomKey, ...finishRoom() };
+      if (finishGrid) {
+        const built = finishGrid();
+        ashGridCache = { src: sofa, key: gridKey, built };
+        ashEngineHolds.grid = built.flat;
+        ashEngineHolds.gridRevision++;
+      }
+    }
+
     async function stageAshRoom(room, p, hp, spectra, workers) {
       const held = ashEngineHolds.room;
-      const key = JSON.stringify([p.nFft, p.fadeStartMs, p.erDelaySmp, room && !room.sectors ? [p.flAzDeg, p.frAzDeg] : null, hp]);
+      const key = ashRoomKey(room, p, hp);
       if (held && held.room === room && held.key === key && (held.spectra || !spectra)) return held;
       const { pairs, groupOfAz } = room ? await loadAshRoomPairs(room, p) : { pairs: [], groupOfAz: new Uint8Array(ASH_GRID_AZIMS.length) };
       const sample = pairs.length ? pairs[groupOfAz[6]].slice(0, p.nFft) : null;
       const done = pairs.length ? await workers().filterRooms(pairs, p, hp, spectra) : [];
-      const dirs = done.reduce((n, r) => n + r.count, 0);
-      const gain = dirs ? 1 / Math.max(1e-12, Math.pow(10, done.reduce((s, r) => s + r.sumDb, 0) / dirs / 20)) : 1;
+      const gain = ashRoomGain(done);
       if (sample) {
         if (!fadeDelayWasm(sample, p.fadeWin, p.erDelaySmp)) throw new Error("ash-core unavailable (room fade/delay)");
         for (let i = 0; i < sample.length; i++) sample[i] *= gain;
@@ -310,19 +350,22 @@
 
           // ---- Room and HRIR grid are independent, so they overlap.
           const fadeWin = buildAshFadeWindow(nFft, fadeStartMs, fs);
-          const stagedRoom = stageAshRoom(measRt60Ms > 0 ? room : null,
-            { nFft, fadeStartMs, fadeWin, erDelaySmp, flAzDeg: spkFl.azDeg, frAzDeg: spkFr.azDeg }, hp, Boolean(gpu), workers);
+          const roomArgs = [measRt60Ms > 0 ? room : null,
+            { nFft, fadeStartMs, fadeWin, erDelaySmp, flAzDeg: spkFl.azDeg, frAzDeg: spkFr.azDeg }, hp, Boolean(gpu), workers];
+          const gridOpts = {
+            dirFixUi: document.getElementById("ashDirCorrectionSelect").value,
+            lfSuppression,
+            suppCutoffHz,
+            suppZeroPhase: zeroPhaseSupp,
+            preprocessed: hrirPreprocessed,
+            workerSession: workers,
+            onProgress: async (frac, label) => { await updateProg(8 + frac * 16, label); }
+          };
+          await buildAshShared(sofa, gridOpts, ...roomArgs);
+          const stagedRoom = stageAshRoom(...roomArgs);
           stagedRoom.catch(() => {});
           const [built, roomHeld] = await Promise.all([
-            ashHrirGridFlat(sofa, {
-              dirFixUi: document.getElementById("ashDirCorrectionSelect").value,
-              lfSuppression,
-              suppCutoffHz,
-              suppZeroPhase: zeroPhaseSupp,
-              preprocessed: hrirPreprocessed,
-              workerSession: workers,
-              onProgress: async (frac, label) => { await updateProg(8 + frac * 16, label); }
-            }),
+            ashHrirGridFlat(sofa, gridOpts),
             stagedRoom
           ]);
           prep.ctf = built.ctf;

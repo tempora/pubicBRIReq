@@ -1,0 +1,80 @@
+/**
+ * Grid and room jobs on the main core's shared memory. Loaded by the page and
+ * by js/ash-worker.js. The page fills in a batch (js/ash-worker-pool.js
+ * runAshSharedJobs), then both sides claim jobs until none are left. A job
+ * copies its input into its own core's memory and its result straight into the
+ * engine's buffers.
+ *
+ * Control block, Int32: [0] batch counter the workers wait on, [1] size of the
+ * shared memory in 64 KiB pages, then one slot per job type: next job, job
+ * count, jobs done, jobs failed, arguments.
+ */
+const ASH_JOB_SLOTS = { room: 16, grid: 48 };
+const ASH_JOB_CTL_WORDS = 80;
+const ASH_JOB_CLOSED = 1 << 30; // "next job" of a slot without a batch
+const ASH_ROOM_ARGS = ["src", "srcLen", "nFft", "dst", "spec", "sample", "sampleGroup", "sums", "fade", "fadeLen", "fadeStart", "delay", "sos", "nSec", "fb"];
+const ASH_GRID_ARGS = ["src", "dirs", "perJob", "nRecv", "irLen", "keep", "lp", "nSec", "dst"];
+
+function ashJobArgs(ctl, slot, names) {
+  return Object.fromEntries(names.map((k, i) => [k, ctl[slot + 4 + i]]));
+}
+
+// Buffers of one core, kept between batches.
+function ashJobBuffer(ex, own, name, bytes) {
+  const b = own[name];
+  if (b && b.bytes >= bytes) return b.ptr;
+  if (b) ex.free_bytes(b.ptr, b.bytes);
+  own[name] = { ptr: ex.alloc_bytes(bytes), bytes };
+  return own[name].ptr;
+}
+
+function ashRoomJob(ex, own, shared, a, g) {
+  const n = a.nFft, len = Math.min(a.srcLen, n), half = 4 * 32769;
+  const buf = (name, bytes) => ashJobBuffer(ex, own, name, bytes);
+  const pair = buf("pair", 8 * n), fade = buf("fade", 8 * a.fadeLen), sos = buf("sos", 40 * a.nSec), out = buf("out", 24);
+  const spec = a.spec ? buf("spec", 4 * half) : 0, sample = g === a.sampleGroup ? buf("sample", 4 * n) : 0;
+  const mem = ex.memory.buffer;
+  const x = new Float32Array(mem, pair, 2 * n);
+  for (let ear = 0; ear < 2; ear++) x.set(new Float32Array(shared, a.src + (2 * g + ear) * a.srcLen * 4, len), ear * n);
+  // The buffer still holds the previous room.
+  x.fill(0, len, n);
+  x.fill(0, n + len);
+  new Float64Array(mem, fade, a.fadeLen).set(new Float64Array(shared, a.fade, a.fadeLen));
+  new Float64Array(mem, sos, 5 * a.nSec).set(new Float64Array(shared, a.sos, 5 * a.nSec));
+  ex.room_pair(pair, n, len, fade, a.fadeLen, a.fadeStart, a.delay, sos, a.nSec, a.fb, spec, sample, out);
+  new Float32Array(shared, a.dst + g * 8 * n, 2 * n).set(x);
+  if (spec) new Float32Array(shared, a.spec + g * 4 * half, half).set(new Float32Array(mem, spec, half));
+  if (sample) new Float32Array(shared, a.sample, n).set(new Float32Array(mem, sample, n));
+  new Float64Array(shared, a.sums + g * 16, 2).set(new Float64Array(mem, out, 2));
+}
+
+function ashGridJob(ex, own, shared, a, j) {
+  const from = j * a.perJob, n = Math.min(a.perJob, a.dirs - from), per = a.nRecv * a.irLen;
+  const ir = ashJobBuffer(ex, own, "ir", 4 * a.perJob * per), lp = ashJobBuffer(ex, own, "lp", 40 * a.nSec);
+  const out = ashJobBuffer(ex, own, "pairs", 4 * a.perJob * 512);
+  const mem = ex.memory.buffer;
+  new Float32Array(mem, ir, n * per).set(new Float32Array(shared, a.src + 4 * from * per, n * per));
+  new Float64Array(mem, lp, 5 * a.nSec).set(new Float64Array(shared, a.lp, 5 * a.nSec));
+  ex.align_pairs(ir, n, a.nRecv, a.irLen, a.keep, lp, a.nSec, out);
+  new Float32Array(shared, a.dst + 4 * from * 512, n * 512).set(new Float32Array(mem, out, n * 512));
+}
+
+// Claim and run jobs until every slot is empty. The next batch may open, and
+// the memory may have grown, between any two claims.
+function ashRunSharedJobs(ex, own, memory, ctl) {
+  for (const [slot, names, job] of [[ASH_JOB_SLOTS.room, ASH_ROOM_ARGS, ashRoomJob], [ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, ashGridJob]]) {
+    for (;;) {
+      const i = Atomics.add(ctl, slot, 1);
+      if (i >= Atomics.load(ctl, slot + 1)) break;
+      try {
+        // Growing by nothing refreshes a buffer object from before a growth.
+        if (memory.buffer.byteLength < ctl[1] * 65536) memory.grow(0);
+        job(ex, own, memory.buffer, ashJobArgs(ctl, slot, names), i);
+      } catch (err) {
+        console.error("ASH shared job failed:", err);
+        Atomics.add(ctl, slot + 3, 1);
+      }
+      Atomics.add(ctl, slot + 2, 1);
+    }
+  }
+}

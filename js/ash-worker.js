@@ -3,12 +3,13 @@
  * (native/ash-core, vendor/ash-core, ABI 2) — there is intentionally NO
  * JS fallback in the worker: if the core cannot load or a task fails, the
  * error propagates and the page session fails (js/ash-worker-pool.js).
- * No page scripts are imported; filters are designed on the main thread
+ * js/ash-shared-jobs.js is the only page script imported; filters are designed on the main thread
  * except for BS.1770, an ash-core export. The worker only receives plain
  * typed-array data; all DOM/fetch/AudioContext work stays on the main thread.
  */
 const _ashWorkerVer = new URLSearchParams(self.location.search).get("v");
 const _ashWorkerSfx = _ashWorkerVer ? `?v=${_ashWorkerVer}` : "";
+importScripts(`ash-shared-jobs.js${_ashWorkerSfx}`);
 
 function computeItuBs1770KWeightingCoeffs(ex, fs) {
   const ptr = ex.alloc_bytes(10 * 8);
@@ -174,17 +175,11 @@ async function ashWHandleWasm(m, progress) {
     }
     case "roomFilter": {
       const n = m.pair.length / 2;
-      const pA = awAlloc(ex, Float32Array, m.pair), fA = awOut(ex, Float64Array, n);
-      const fade = fA.read();
-      fade.fill(1, 0, m.fadeStart);
-      fade.set(m.fade, m.fadeStart);
-      fade.fill(0, m.fadeStart + m.fade.length);
-      const sA = awAlloc(ex, Float64Array, ashFlattenSos(m.sos)), bA = awOut(ex, Float64Array, 2);
+      const pA = awAlloc(ex, Float32Array, m.pair), fA = awAlloc(ex, Float64Array, m.fade);
+      const sA = awAlloc(ex, Float64Array, ashFlattenSos(m.sos)), bA = awOut(ex, Float64Array, 3);
       const oA = m.wantSpectra ? awOut(ex, Float32Array, 4 * DF_HALF_W) : null;
-      ex.normalize_band_db_sum(pA.ptr, 2, n, 10000, n, 44100, 600, 1400, bA.ptr);
+      ex.room_pair(pA.ptr, n, n, fA.ptr, m.fade.length, m.fadeStart, m.delay, sA.ptr, m.sos.length, m.fb ? 1 : 0, oA ? oA.ptr : 0, 0, bA.ptr);
       const [sumDb, count] = bA.read();
-      for (let c = 0; c < 2; c++) ex.fade_delay_inplace(pA.ptr + c * n * 4, n, fA.ptr, n, m.delay);
-      ex.room_filter(pA.ptr, n, sA.ptr, m.sos.length, m.fb ? 1 : 0, oA ? oA.ptr : 0);
       m.pair.set(pA.read());
       const spectra = oA ? oA.read().slice() : null;
       for (const a of [pA, fA, sA, bA, oA]) awFree(ex, a);
@@ -253,8 +248,25 @@ async function ashWHandleWasm(m, progress) {
   }
 }
 
+// Run every batch the page puts into its shared memory.
+async function ashServeSharedJobs(memory, ptr) {
+  const ex = await ashInitWasm();
+  if (!ex) return;
+  const ctl = new Int32Array(memory.buffer, ptr, ASH_JOB_CTL_WORDS), own = {};
+  for (;;) {
+    const batch = Atomics.load(ctl, 0);
+    ashRunSharedJobs(ex, own, memory, ctl);
+    const wait = Atomics.waitAsync(ctl, 0, batch);
+    if (wait.async) await wait.value;
+  }
+}
+
 self.onmessage = async (e) => {
   const m = e.data;
+  if (m && m.type === "sharedJobs") {
+    ashServeSharedJobs(m.memory, m.ptr);
+    return;
+  }
   if (m && m.type === "initWasmModule") {
     if (m.module) ashInitWasm(m.module);
     return;

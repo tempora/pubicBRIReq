@@ -65,10 +65,18 @@ impl Session {
     /// each response are used.
     pub fn pairs_load(&mut self, ir: &[f32], n_recv: usize, ir_len: usize, keep: usize, lp: &[f64], rs: Option<Resampler>) {
         let n = ir.len() / (n_recv * ir_len).max(1);
-        self.pairs.clear();
-        self.pairs.resize(n * 2 * HRIR, 0.0);
+        let mut pairs = std::mem::take(&mut self.pairs);
+        pairs.resize(n * 2 * HRIR, 0.0);
+        self.align_pairs(ir, n_recv, ir_len, keep, lp, rs, &mut pairs);
+        self.pairs = pairs;
+    }
+
+    /// The same into `out`, `[n][2][256]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn align_pairs(&mut self, ir: &[f32], n_recv: usize, ir_len: usize, keep: usize, lp: &[f64], rs: Option<Resampler>, out: &mut [f32]) {
+        out.fill(0.0);
         let mut scratch = std::mem::take(&mut self.sos_scratch);
-        for (ir, cell) in ir.chunks_exact(n_recv * ir_len).zip(self.pairs.chunks_exact_mut(2 * HRIR)) {
+        for (ir, cell) in ir.chunks_exact(n_recv * ir_len).zip(out.chunks_exact_mut(2 * HRIR)) {
             let ears: [Vec<f32>; 2] = [0, 1].map(|c| {
                 let raw = &ir[c.min(n_recv - 1) * ir_len..][..ir_len];
                 match &rs {

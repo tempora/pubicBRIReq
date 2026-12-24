@@ -88,14 +88,24 @@ fn pass(buf: &mut [f32], from: usize, to: usize, backward: bool, secs: &mut [Sec
 /// Pair version of `sos_filtfilt_inplace` (`fb`) / `sos_filter_inplace`.
 pub fn filter_pair_inplace(l: &mut [f32], r: &mut [f32], sos: &[f64], fb: bool, scratch: &mut Vec<f32>) {
     let n = l.len().min(r.len());
+    filter_pair_span(l, r, sos, fb, 20000, n, scratch);
+}
+
+/// The same for signals whose samples from `n` on are zero and stay so, with
+/// at most `pad` samples reflected at either end.
+pub fn filter_pair_span(l: &mut [f32], r: &mut [f32], sos: &[f64], fb: bool, pad: usize, n: usize, scratch: &mut Vec<f32>) {
+    let len = l.len().min(r.len());
     if sos.is_empty() || n == 0 || (fb && n == 1) {
         return;
     }
-    let pad = if fb { (n - 1).min(20000) } else { 0 };
-    let total = n + 2 * pad;
-    scratch.resize(2 * total, 0.0);
+    let pad = if fb { (n - 1).min(pad) } else { 0 };
+    let after = if n == len { pad } else { 0 };
+    let total = pad + n + after;
+    if scratch.len() < 2 * total {
+        scratch.resize(2 * total, 0.0);
+    }
     // Even reflection (padtype 'even') around both ends.
-    let (left, rest) = scratch.split_at_mut(2 * pad);
+    let (left, rest) = scratch[..2 * total].split_at_mut(2 * pad);
     let (mid, right) = rest.split_at_mut(2 * n);
     for (s, i) in left.chunks_exact_mut(2).zip((1..=pad).rev()) {
         s.copy_from_slice(&[l[i], r[i]]);
