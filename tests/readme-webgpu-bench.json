@@ -1,0 +1,307 @@
+{
+ "machine": "RTX 5060 Ti, Ryzen 9 5900X, headless Chrome",
+ "date": "2026-12-24",
+ "commit": "948c5cf",
+ "progress": [
+  {
+   "commit": "b67cce9",
+   "label": "Starting point (b67cce9)",
+   "gridRoom": 10.44,
+   "calibrated": 22.13,
+   "total": 30.98,
+   "runs": 64
+  },
+  {
+   "commit": "4cab9d4",
+   "label": "GPU cell filter, outputs in workers",
+   "gridRoom": 9.29,
+   "calibrated": 16.87,
+   "total": 26.19,
+   "runs": 64
+  },
+  {
+   "commit": "b249eee",
+   "label": "No repaint mid-generation",
+   "gridRoom": 6.8,
+   "calibrated": 13.98,
+   "total": 22.96,
+   "runs": 64
+  },
+  {
+   "commit": "68d94ef",
+   "label": "Shared WASM memory",
+   "gridRoom": 2.75,
+   "calibrated": 9.54,
+   "total": 17.35,
+   "runs": 64
+  },
+  {
+   "commit": "9285123",
+   "label": "Upload while workers compute",
+   "gridRoom": 3.01,
+   "calibrated": 7.45,
+   "total": 15.24,
+   "runs": 64
+  },
+  {
+   "commit": "cbab480",
+   "label": "SIMD exp/sin/cos in the EQ",
+   "gridRoom": 3.04,
+   "calibrated": 7.62,
+   "total": 15.09,
+   "runs": 64
+  },
+  {
+   "commit": "a7ce1d0",
+   "label": "Graph analysis after delivery",
+   "gridRoom": 3.08,
+   "calibrated": 7.82,
+   "total": 12.64,
+   "runs": 64
+  },
+  {
+   "commit": "250ff6d",
+   "label": "Faster peak search",
+   "gridRoom": 3.16,
+   "calibrated": 7.54,
+   "total": 11.78,
+   "runs": 64
+  },
+  {
+   "commit": "948c5cf",
+   "label": "Shorter GPU wait",
+   "gridRoom": 3.18,
+   "calibrated": 6.74,
+   "total": 10.76,
+   "runs": 64
+  }
+ ],
+ "stages": {
+  "runs": 150,
+  "total": 10.59,
+  "meanMs": [
+   [
+    "settings, filters",
+    0.151
+   ],
+   [
+    "post grid+room jobs",
+    0.434
+   ],
+   [
+    "grid + room (workers)",
+    2.359
+   ],
+   [
+    "send upload to GPU",
+    0.19
+   ],
+   [
+    "levels + sub alignment",
+    0.988
+   ],
+   [
+    "submit calibration",
+    0.121
+   ],
+   [
+    "CPU work during GPU",
+    1.037
+   ],
+   [
+    "rest of GPU wait",
+    1.082
+   ],
+   [
+    "read back result",
+    0.279
+   ],
+   [
+    "EQ design",
+    2.157
+   ],
+   [
+    "prepare 4 output channels",
+    0.203
+   ],
+   [
+    "peak search",
+    0.983
+   ],
+   [
+    "wait for output convolution",
+    0.197
+   ],
+   [
+    "export scaling",
+    0.25
+   ],
+   [
+    "status text, toast, hand over",
+    0.152
+   ]
+  ]
+ },
+ "vsMain": {
+  "runs": 20,
+  "note": "[BRIR ready, graphs updated] in ms",
+  "cases": {
+   "new": {
+    "low": {
+     "main": [
+      52.4,
+      52.4
+     ],
+     "now": [
+      13.96,
+      16.3
+     ]
+    },
+    "medium": {
+     "main": [
+      56.5,
+      56.5
+     ],
+     "now": [
+      10.33,
+      12.53
+     ]
+    },
+    "high": {
+     "main": [
+      59.85,
+      59.85
+     ],
+     "now": [
+      10.65,
+      12.67
+     ]
+    },
+    "long": {
+     "main": [
+      76.4,
+      76.4
+     ],
+     "now": [
+      25.98,
+      33.36
+     ]
+    },
+    "5sector": {
+     "main": [
+      56.25,
+      56.25
+     ],
+     "now": [
+      13.26,
+      16.3
+     ]
+    }
+   },
+   "gain": {
+    "low": {
+     "main": [
+      41.45,
+      41.45
+     ],
+     "now": [
+      7.86,
+      10.31
+     ]
+    },
+    "medium": {
+     "main": [
+      43.2,
+      43.2
+     ],
+     "now": [
+      7.85,
+      9.82
+     ]
+    },
+    "high": {
+     "main": [
+      42.45,
+      42.45
+     ],
+     "now": [
+      8.06,
+      10.09
+     ]
+    },
+    "long": {
+     "main": [
+      64.15,
+      64.15
+     ],
+     "now": [
+      10.25,
+      16.4
+     ]
+    },
+    "5sector": {
+     "main": [
+      44.25,
+      44.25
+     ],
+     "now": [
+      7.03,
+      10.21
+     ]
+    }
+   },
+   "eq": {
+    "low": {
+     "main": [
+      12.45,
+      12.45
+     ],
+     "now": [
+      4.9,
+      6.96
+     ]
+    },
+    "medium": {
+     "main": [
+      12.15,
+      12.15
+     ],
+     "now": [
+      4.47,
+      6.32
+     ]
+    },
+    "high": {
+     "main": [
+      12.4,
+      12.45
+     ],
+     "now": [
+      4.76,
+      6.68
+     ]
+    },
+    "long": {
+     "main": [
+      19.5,
+      19.5
+     ],
+     "now": [
+      7.44,
+      13.85
+     ]
+    },
+    "5sector": {
+     "main": [
+      13.15,
+      13.15
+     ],
+     "now": [
+      4.68,
+      7.87
+     ]
+    }
+   }
+  }
+ }
+}
