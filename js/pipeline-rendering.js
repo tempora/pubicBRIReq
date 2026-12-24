@@ -46,7 +46,7 @@
       const enableBtn = document.getElementById("enableAllDspBtn");
 
       if (!state.preset || !Array.isArray(state.preset.pipeline) || state.preset.pipeline.length === 0) {
-        list.innerHTML = `<div class="text-xs text-mute tabular-nums py-3 text-center">No EffeTune preset loaded.</div>`;
+        list.innerHTML = `<div class="text-xs text-mute tabular-nums py-3 text-center">No preset loaded.</div>`;
         bypassBtn.classList.add("hidden");
         enableBtn.classList.add("hidden");
         return;
@@ -168,7 +168,7 @@
                 <span class="font-medium text-ink truncate">IR Reverb</span>
               </label>
               <div class="flex items-center gap-1.5 tabular-nums text-[11px] shrink-0">
-                <span class="text-ink-2" title="Exported EffeTune Wet Level (-96 to +12 dB)">Wet:</span>
+                <span class="text-ink-2" title="Wet level (-96 to +12 dB)">Wet:</span>
                 <input type="number" min="-96" max="12" step="0.5" value="${wetDb.toFixed(1)}" onchange="window.updateIrReverbWetDb(${idx}, parseFloat(this.value))" class="lg-input w-16 px-2 py-0.5 text-right text-ink" />
                 <span class="text-ink-2">dB</span>
                 ${isModified ? `<button type="button" onclick="window.resetIrReverbWetDb(${idx})" class="lg-btn px-2 py-0.5 text-[11px] text-warn" title="Restore original imported Wet Level (${origDw.toFixed(1)} dB)">↺</button>` : ""}
@@ -384,8 +384,8 @@
       const defaults = ADD_STAGE_DEFAULTS[kind];
       if (!defaults) return;
       if (!state.preset) {
-        state.preset = { name: "Custom EffeTune Preset", pipeline: [] };
-        state.presetFileName = "Custom EffeTune Preset";
+        state.preset = { name: "Custom preset", pipeline: [] };
+        state.presetFileName = "Custom preset";
       }
       if (!Array.isArray(state.preset.pipeline)) state.preset.pipeline = [];
       const stage = { name: kind, enabled: true, parameters: JSON.parse(JSON.stringify(defaults)) };

@@ -4,8 +4,8 @@
       const targetBiasFn = typeof opts.targetBiasFn === "function" ? opts.targetBiasFn : null;
       const silent = !!opts.silent;
       if (!state.preset) {
-        state.preset = { name: "Custom EffeTune Preset", pipeline: [] };
-        state.presetFileName = "Custom EffeTune Preset";
+        state.preset = { name: "Custom preset", pipeline: [] };
+        state.presetFileName = "Custom preset";
       }
       if (!Array.isArray(state.preset.pipeline)) {
         state.preset.pipeline = [];
@@ -483,8 +483,8 @@
 
     document.getElementById("addSectionBtn").addEventListener("click", () => {
       if (!state.preset) {
-        state.preset = { name: "Custom EffeTune Preset", pipeline: [] };
-        state.presetFileName = "Custom EffeTune Preset";
+        state.preset = { name: "Custom preset", pipeline: [] };
+        state.presetFileName = "Custom preset";
       }
       state.preset.pipeline.push({
         name: "Section",
@@ -498,8 +498,8 @@
 
     document.getElementById("addPeqBlockBtn").addEventListener("click", () => {
       if (!state.preset) {
-        state.preset = { name: "Custom EffeTune Preset", pipeline: [] };
-        state.presetFileName = "Custom EffeTune Preset";
+        state.preset = { name: "Custom preset", pipeline: [] };
+        state.presetFileName = "Custom preset";
       }
       const newPeq = { name: "15Band PEQ", enabled: true, parameters: { mg: 0 } };
       normalizePeqStageParameters(newPeq);

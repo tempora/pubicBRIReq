@@ -15,7 +15,7 @@
     function buildExportPresetObject() {
       const exportObj = state.preset
         ? JSON.parse(JSON.stringify(state.preset))
-        : { name: "Exported EffeTune Preset", pipeline: [] };
+        : { name: "Exported preset", pipeline: [] };
       exportObj.pipeline.forEach((s) => {
         delete s._origParams;
         delete s._origIrParams;

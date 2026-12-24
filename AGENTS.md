@@ -1,6 +1,6 @@
 # AGENTS.md — working on this project
 
-Browser app: EQ and BRIR analyzer with an integrated Effetune manager,
+Browser app: EQ and BRIR analyzer with an EffeTune preset import and export,
 ASH-Toolset binaural synthesizer, and a MUSHRA studio. See `README.md` for the
 user-facing description. This file is for coding agents/humans editing code.
 
@@ -57,7 +57,7 @@ respectfully if a request rests on a wrong premise.
 | ASH worker glue — instantiates the ash-core WASM core (mandatory; no JS DSP kernels in the worker); imports no page scripts (design shims call ash-core exports) | `js/ash-worker.js` |
 | ASH WASM core (Rust, ABI 2: packed rFFT/convolution, DF stages, SOS/filtfilt, Gaussian + octave spectrum shaping, min-phase/parametric EQ design, room-band normalization, sub-BRIR alignment, spectra mapping, LUFS, analyzer octave smoothing; rebuild via `native/ash-core/build.sh` → `vendor/ash-core/`) | `native/ash-core/src/`, glue in `js/ash-worker.js`, session + main-thread instance in `js/ash-worker-pool.js` |
 | Advanced-settings controls (`adv*` IDs read in `ash-synthesis.js`) | markup in `index.html`, in the Advanced drawer |
-| Tabs (`analyze`/`live`/`mushra`), drawers (`data-drawer` buttons in `#rail` open `data-drawer-panel` content in the side or bottom dock, one per dock, remembered per tab), Display/SUM/Effetune popovers (portaled to `<body>`, fixed positioning in `wireDropdown`) | `js/ui-tabs.js` |
+| Tabs (`analyze`/`live`/`mushra`), drawers (`data-drawer` buttons in `#rail` open `data-drawer-panel` content in the side or bottom dock, one per dock, remembered per tab), Display/Summing/Effects popovers (portaled to `<body>`, fixed positioning in `wireDropdown`) | `js/ui-tabs.js` |
 | Room drawer: home view, pickers, room list, speaker map (views of the `ash*` selects) | `js/room-drawer.js` |
 | Theme logic | `js/theme.js` **and** the inline resolver in `index.html` `<head>` — keep both in sync |
 | MUSHRA generation/LUFS | `js/mushra-loudness-and-generation.js` |

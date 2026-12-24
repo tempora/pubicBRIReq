@@ -4,24 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MyBRIR</title>
-  <meta name="description" content="Browser analyzer for compensated headphone frequency response, EffeTune DSP presets and 4ch true-stereo BRIRs — with an ASH-Toolset binaural synthesizer and MUSHRA studio." />
+  <meta name="description" content="Browser analyzer for compensated headphone frequency response, EffeTune presets and 4ch true-stereo BRIRs — with an ASH-Toolset binaural synthesizer and MUSHRA studio." />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="MyBRIR" />
   <meta property="og:title" content="MyBRIR" />
   <meta property="og:url" content="https://dsp.kamikami.eu/" />
-  <meta property="og:description" content="Compensated headphone response · EffeTune DSP chain · 4ch BRIR analyzer, ASH synthesizer &amp; MUSHRA studio — all in the browser." />
+  <meta property="og:description" content="Compensated headphone response · EffeTune presets · 4ch BRIR analyzer, ASH synthesizer &amp; MUSHRA studio — all in the browser." />
   <meta property="og:image" content="https://dsp.kamikami.eu/media/social-card.png?v=20261222-5" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="MyBRIR" />
-  <meta name="twitter:description" content="Compensated headphone response · EffeTune DSP chain · 4ch BRIR analyzer, ASH synthesizer &amp; MUSHRA studio — all in the browser." />
+  <meta name="twitter:description" content="Compensated headphone response · EffeTune presets · 4ch BRIR analyzer, ASH synthesizer &amp; MUSHRA studio — all in the browser." />
   <meta name="twitter:image" content="https://dsp.kamikami.eu/media/social-card.png?v=20261222-5" />
   <meta name="twitter:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <link rel="icon" type="image/png" sizes="512x512" href="media/favicon.png" />
   <link rel="apple-touch-icon" href="media/favicon.png" />
-  <link rel="stylesheet" href="css/tailwind.css?v=20261224-36" />
+  <link rel="stylesheet" href="css/tailwind.css?v=20261224-37" />
   
   
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -571,7 +571,7 @@
 <div id="presetLibraryPanel" class="space-y-3">
       <div class="flex flex-wrap items-center gap-2.5">
         <input id="libNameInput" type="text" placeholder="Name for current preset (optional)" class="lg-input px-2.5 py-1.5 text-xs tabular-nums flex-1 min-w-[180px] max-w-[320px]" title="Library entry name (defaults to the preset name)" />
-        <button id="libSaveBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold" title="Save current EffeTune preset + loaded BRIR to the library">Save to library</button>
+        <button id="libSaveBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold" title="Save the current preset and BRIR to the library">Save to library</button>
         <button id="libShareBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold" title="Copy a share link with the preset encoded in #p=">Copy share link</button>
         <button id="libFactoryBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold" title="Load the reference RED Olive preset from test_suite/">Factory: RED Olive</button>
       </div>
@@ -582,7 +582,7 @@
 <div class="fold-body">
 <p id="siteFooter">
       Synthesis after <a href="https://github.com/ShanonPearce/ASH-Toolset" target="_blank" rel="noopener">ASH-Toolset</a> by Shanon Pearce.
-      HRTFs in <a href="https://sofacoustics.org" target="_blank" rel="noopener">SOFA</a> format. DSP chain after EffeTune.
+      HRTFs in <a href="https://sofacoustics.org" target="_blank" rel="noopener">SOFA</a> format. Preset format and effect behaviour from EffeTune.
       Targets after Olive et al., Toole and Harman.
       <a href="https://github.com/palipeli/pubicBRIReq" target="_blank" rel="noopener">Source</a>
     </p>
@@ -1322,10 +1322,10 @@
             </div>
             <div class="relative">
               <button id="effetunePopoverBtn" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5" aria-haspopup="true" aria-expanded="false" title="Volume, Tilt, Crossfeed, Blend, Balance">
-                <span>EffeTune</span>
+                <span>Effects</span>
                 <svg class="w-3 h-3 opacity-70" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
               </button>
-              <div id="effetunePopover" class="hidden w-[380px] max-w-[92vw] lg-panel p-3 overflow-y-auto" style="max-height:72vh; position:fixed; z-index:999; left:0; top:0;" role="dialog" aria-label="Effetune pipeline utilities">
+              <div id="effetunePopover" class="hidden w-[380px] max-w-[92vw] lg-panel p-3 overflow-y-auto" style="max-height:72vh; position:fixed; z-index:999; left:0; top:0;" role="dialog" aria-label="Effects">
                 <div id="effetuneHost"></div>
               </div>
             </div>
@@ -1549,7 +1549,7 @@
         <div class="lg-panel p-4 sm:p-5">
           <div class="flex items-center justify-between mb-2.5">
             <h2 class="text-sm font-semibold text-ink flex items-center gap-2">
-              Pipeline
+              Effects
             </h2>
             <div class="flex items-center gap-2.5 text-[11px]">
               <button id="bypassAllDspBtn" class="hidden text-ink-2 hover:text-ink transition">Bypass All</button>
@@ -1954,7 +1954,7 @@
           <div id="workbenchTabSeg" class="lg-trough lg-segmented inline-flex p-1 gap-1">
             <div class="lg-seg-thumb" data-tint="purple"></div>
             <button id="tabEffeTuneWorkbench" class="lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink">
-              EffeTune
+              Preset
             </button>
             <button id="tabApoWorkbench" class="lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink-2 hover:text-ink">
               APO (<span id="apoTabCount">0</span>)
@@ -2071,35 +2071,35 @@
       live-routing, briq, MUSHRA studio, ASH toolset/synthesis/worker-pool,
       ui-tabs, theme, undo-redo, preset-library, upmix71
   -->
-  <script src="js/targets-and-state.js?v=20261224-36"></script>
-  <script src="js/brir-fft-and-parsers.js?v=20261224-36"></script>
-  <script src="js/calculation-engine.js?v=20261224-36"></script>
-  <script src="js/pipeline-rendering.js?v=20261224-36"></script>
-  <script src="js/peq-workbench.js?v=20261224-36"></script>
-  <script src="js/graph-rendering.js?v=20261224-36"></script>
-  <script src="js/ui-wiring.js?v=20261224-36"></script>
-  <script src="js/main-corrections.js?v=20261224-36"></script>
-  <script src="js/graph-interaction.js?v=20261224-36"></script>
-  <script src="js/export-handlers.js?v=20261224-36"></script>
-  <script src="js/audio-engine.js?v=20261224-36"></script>
-  <script src="js/audio-controls.js?v=20261224-36"></script>
-  <script src="js/live-routing.js?v=20261224-36"></script>
-  <script src="js/briq-worklet.js?v=20261224-36"></script>
-  <script src="js/mushra-loudness-and-generation.js?v=20261224-36"></script>
-  <script src="js/mushra-audition.js?v=20261224-36"></script>
-  <script src="js/ash-catalog.js?v=20261224-36"></script>
-  <script src="js/ash-toolset.js?v=20261224-36"></script>
-  <script src="js/ash-synthesis.js?v=20261224-36"></script>
-  <script src="js/ash-shared-jobs.js?v=20261224-36"></script>
-  <script src="js/ash-worker-pool.js?v=20261224-36"></script>
-  <script src="js/ash-webgpu.js?v=20261224-36"></script>
-  <script src="js/room-drawer.js?v=20261224-36"></script>
-  <script src="js/ui-tabs.js?v=20261224-36"></script>
-  <script src="js/theme.js?v=20261224-36"></script>
-  <script src="js/undo-redo.js?v=20261224-36"></script>
-  <script src="js/preset-library.js?v=20261224-36"></script>
-  <script src="js/upmix71.js?v=20261224-36"></script>
-  <script src="js/upmix71-synth.js?v=20261224-36"></script>
+  <script src="js/targets-and-state.js?v=20261224-37"></script>
+  <script src="js/brir-fft-and-parsers.js?v=20261224-37"></script>
+  <script src="js/calculation-engine.js?v=20261224-37"></script>
+  <script src="js/pipeline-rendering.js?v=20261224-37"></script>
+  <script src="js/peq-workbench.js?v=20261224-37"></script>
+  <script src="js/graph-rendering.js?v=20261224-37"></script>
+  <script src="js/ui-wiring.js?v=20261224-37"></script>
+  <script src="js/main-corrections.js?v=20261224-37"></script>
+  <script src="js/graph-interaction.js?v=20261224-37"></script>
+  <script src="js/export-handlers.js?v=20261224-37"></script>
+  <script src="js/audio-engine.js?v=20261224-37"></script>
+  <script src="js/audio-controls.js?v=20261224-37"></script>
+  <script src="js/live-routing.js?v=20261224-37"></script>
+  <script src="js/briq-worklet.js?v=20261224-37"></script>
+  <script src="js/mushra-loudness-and-generation.js?v=20261224-37"></script>
+  <script src="js/mushra-audition.js?v=20261224-37"></script>
+  <script src="js/ash-catalog.js?v=20261224-37"></script>
+  <script src="js/ash-toolset.js?v=20261224-37"></script>
+  <script src="js/ash-synthesis.js?v=20261224-37"></script>
+  <script src="js/ash-shared-jobs.js?v=20261224-37"></script>
+  <script src="js/ash-worker-pool.js?v=20261224-37"></script>
+  <script src="js/ash-webgpu.js?v=20261224-37"></script>
+  <script src="js/room-drawer.js?v=20261224-37"></script>
+  <script src="js/ui-tabs.js?v=20261224-37"></script>
+  <script src="js/theme.js?v=20261224-37"></script>
+  <script src="js/undo-redo.js?v=20261224-37"></script>
+  <script src="js/preset-library.js?v=20261224-37"></script>
+  <script src="js/upmix71.js?v=20261224-37"></script>
+  <script src="js/upmix71-synth.js?v=20261224-37"></script>
   <script>
     // Disk app-shell cache (sw.js): repeat loads serve versioned scripts /
     // WASM from Cache Storage instead of revalidating against the CDN on

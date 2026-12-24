@@ -89,7 +89,7 @@
       try {
         const text = await files[0].text();
         loadEffeTunePresetObject(JSON.parse(text), files[0].name);
-        showToast(`Loaded EffeTune preset: ${files[0].name}`, "success");
+        showToast(`Loaded preset: ${files[0].name}`, "success");
       } catch (err) {
         showToast(`Preset parse error: ${err.message}`, "error");
       }
@@ -109,7 +109,7 @@
       renderUtilityPipelineList();
       renderPeqWorkbench();
       recalculateAll();
-      showToast("Unloaded EffeTune preset.", "info");
+      showToast("Unloaded preset.", "info");
     });
 
     // Slot 3 Handlers: 4-Channel BRIR WAV
@@ -255,7 +255,7 @@
         } else if (currentPasteMode === "preset") {
           loadEffeTunePresetObject(JSON.parse(text), "Pasted Preset");
           if (typeof persistSlotFiles === "function") persistSlotFiles("preset", [new File([text], "Pasted Preset.effetune_preset", { type: "application/json" })]);
-          showToast("Applied pasted EffeTune preset JSON.", "success");
+          showToast("Applied pasted preset.", "success");
         } else {
           parseEqualizerApoText(text, "Pasted APO Overlay");
           if (typeof persistSlotFiles === "function") persistSlotFiles("apo", [new File([text], "Pasted APO Overlay.txt", { type: "text/plain" })]);

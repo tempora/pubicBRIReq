@@ -497,7 +497,7 @@
         {
           id: "ref",
           name: "Hidden Reference (Current Preset)",
-          description: "Unmodified preloaded EffeTune preset + BRIR + APO chain.",
+          description: "Unmodified loaded preset + BRIR + APO chain.",
           preset: refPreset,
           profile: null
         },
@@ -607,7 +607,7 @@
       let anchorDesc;
       if (anchorMode === "dry") {
         anchorPreset = { name: "Dry Un-EQ'd Anchor", pipeline: [] };
-        anchorDesc = "Dry un-equalized pass-through anchor (no EffeTune PEQ/reverb).";
+        anchorDesc = "Dry un-equalized pass-through anchor (no PEQ or reverb).";
       } else {
         const cutoff = anchorMode === "lp7000" ? 7000 : 3500;
         anchorPreset = clonePresetClean(refPreset);
@@ -1277,7 +1277,7 @@
         let anchorDesc;
         if (anchorMode === "dry") {
           anchorPreset = { name: "Dry Un-EQ'd Anchor", pipeline: [] };
-          anchorDesc = "Dry un-equalized pass-through anchor (no EffeTune PEQ/reverb).";
+          anchorDesc = "Dry un-equalized pass-through anchor (no PEQ or reverb).";
         } else {
           const cutoff = anchorMode === "lp7000" ? 7000 : 3500;
           anchorPreset = clonePresetClean(constPreset);

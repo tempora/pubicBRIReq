@@ -481,8 +481,8 @@
     function allocateMainCorrectionsBand(initialFreq) {
       const createdPreset = !state.preset;
       if (!state.preset) {
-        state.preset = { name: "Custom EffeTune Preset", pipeline: [] };
-        state.presetFileName = "Custom EffeTune Preset";
+        state.preset = { name: "Custom preset", pipeline: [] };
+        state.presetFileName = "Custom preset";
       }
       if (!Array.isArray(state.preset.pipeline)) {
         state.preset.pipeline = [];

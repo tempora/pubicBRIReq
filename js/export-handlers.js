@@ -17,7 +17,7 @@
     document.getElementById("exportPresetJsonBtn").addEventListener("click", () => {
       const exportObj = state.preset
         ? JSON.parse(JSON.stringify(state.preset))
-        : { name: "Exported EffeTune Preset", pipeline: [] };
+        : { name: "Exported preset", pipeline: [] };
       const exportedIrWetLevels = [];
       exportObj.pipeline.forEach((s) => {
         delete s._origParams;
@@ -40,7 +40,7 @@
 
     document.getElementById("exportApoTxtBtn").addEventListener("click", () => {
       const lines = [
-        "# Exported from MyBRIR — compensated headphone response, BRIR & EffeTune DSP analysis",
+        "# Exported from MyBRIR — compensated headphone response, BRIR and preset analysis",
         `Preamp: ${(state.apoOverlay.preampDb || 0).toFixed(2)} dB`,
         ""
       ];
