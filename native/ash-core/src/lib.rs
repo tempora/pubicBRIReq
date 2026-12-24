@@ -8,6 +8,7 @@ mod analyzer;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod dfsoa;
 mod cells;
+mod cexp;
 mod chain;
 mod dsp;
 

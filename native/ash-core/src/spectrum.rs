@@ -254,12 +254,7 @@ pub fn min_phase_from_ln(
     // 3. Real cepstrum -> Hermitian half-spectrum via rfft
     cache.rfft(&mut time, &mut spec);
     // 4. Complex exponential on half-spectrum (still Hermitian symmetric!)
-    for c in spec.iter_mut() {
-        let mag = c.re.clamp(-30.0, 30.0).exp();
-        let (s, cs) = c.im.sin_cos();
-        c.re = mag * cs;
-        c.im = mag * s;
-    }
+    crate::cexp::cexp_inplace(&mut spec);
     // 5. Hermitian spectrum -> purely real minimum-phase impulse via irfft
     cache.irfft(&mut spec, &mut time);
     let trunc = truncate_len.min(nfft).min(out.len());
