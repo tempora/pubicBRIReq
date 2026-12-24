@@ -426,6 +426,8 @@
       }, 45);
     }
 
+    // +3 dB/oct around 1 kHz, so a -3 dB/oct (pink) signal reads flat.
+    const SPECTRUM_TILT_DB = freqGrid.map((f) => 3 * Math.log2(f / 1000));
     const SPECTRUM_SMOOTHING_MS = 80;
     const SPECTRUM_FALL_DB_PER_S = 70;
 
@@ -462,7 +464,7 @@
             const b0 = Math.min(nBins - 1, Math.floor(exactBin));
             const b1 = Math.min(nBins - 1, b0 + 1);
             const frac = exactBin - b0;
-            const val = bins[b0] * (1 - frac) + bins[b1] * frac;
+            const val = bins[b0] * (1 - frac) + bins[b1] * frac + SPECTRUM_TILT_DB[i];
             grid[i] = isFinite(val) ? val : -120;
           }
           state.liveFftActive = true;
