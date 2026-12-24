@@ -251,26 +251,15 @@
     #rail nav { display: flex; flex-direction: column; }
     #uiTabBar { margin-top: auto; }
     #rail nav button {
-      position: relative;
       padding: 7px 16px;
       text-align: left;
       font-size: 14px;
       letter-spacing: 0.02em;
-      color: rgb(var(--c-ink-2));
+      color: rgb(var(--c-mute));
       transition: color 0.2s;
     }
-    #rail nav button::before {
-      content: '';
-      position: absolute;
-      left: 0;
-      top: 50%;
-      width: 0;
-      height: 1px;
-      background: rgb(var(--c-accent));
-      transition: width 0.3s var(--ease);
-    }
     #rail nav button:hover, #rail nav button[aria-expanded="true"], #rail nav button[aria-selected="true"] { color: rgb(var(--c-ink)); }
-    #rail nav button[aria-expanded="true"]::before, #rail nav button[aria-selected="true"]::before { width: 11px; }
+    #rail nav button[aria-expanded="true"], #rail nav button[aria-selected="true"] { font-weight: 600; }
     .theme-btn { padding: 0 16px; color: rgb(var(--c-ink-2)); }
     .theme-btn:hover { color: rgb(var(--c-ink)); }
     [data-ui-tab-panel][hidden], [data-drawer-panel][hidden] { display: none !important; }
@@ -413,7 +402,6 @@
       #rail { grid-area: 1 / 1; flex-direction: row; align-items: center; gap: 0; padding: 0; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
       #rail nav { flex-direction: row; }
       #rail nav button { padding: 14px 9px; }
-      #rail nav button::before { top: auto; bottom: 0; left: 9px; }
       .rail-brand { display: none; }
       #rail { scrollbar-width: none; }
       #rail nav button, #rail .theme-btn { flex-shrink: 0; }
