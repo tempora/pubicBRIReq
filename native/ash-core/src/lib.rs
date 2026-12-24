@@ -236,7 +236,7 @@ pub extern "C" fn pairs_finish(fir_ptr: usize, fir_len: i32, sos_ptr: usize, nse
 }
 
 /// Mean dB `[32769]` (and correction magnitudes, 0 = none) -> 256-tap EQ and
-/// `[2][32769]` smoothed magnitudes (plain, leveled).
+/// `[2][32769]` dB curves (plain, leveled).
 #[no_mangle]
 pub extern "C" fn grid_eq(avg_ptr: usize, adj_ptr: usize, fir_ptr: usize, curves_ptr: usize) {
     unsafe {
@@ -246,8 +246,8 @@ pub extern "C" fn grid_eq(avg_ptr: usize, adj_ptr: usize, fir_ptr: usize, curves
 }
 
 #[no_mangle]
-pub extern "C" fn min_phase_db(mag_ptr: usize, len: i32, out_ptr: usize) {
-    unsafe { sess().min_phase_db(sl_f64_c(mag_ptr, 32769), n32(len), sl_f64(out_ptr, 32769)) }
+pub extern "C" fn min_phase_db(db_ptr: usize, fraction: f64, len: i32, out_ptr: usize) {
+    unsafe { sess().min_phase_db(sl_f64_c(db_ptr, 32769), fraction, n32(len), sl_f64(out_ptr, 32769)) }
 }
 
 // ---------------- main-thread engine (engine.rs) ----------------

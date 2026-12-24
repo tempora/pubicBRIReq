@@ -8,7 +8,7 @@ use crate::fft::*;
 use crate::session::{Session, DF_HALF};
 use crate::spectrum::min_phase_from_ln;
 
-const DB_TO_LN: f64 = std::f64::consts::LN_10 / 20.0;
+pub const DB_TO_LN: f64 = std::f64::consts::LN_10 / 20.0;
 
 /// Linear <-> log bin mapping for the 32769-bin octave smoothing.
 struct LogGrid {
@@ -103,7 +103,25 @@ pub struct EqParams {
     pub simple: bool,
 }
 
+/// Hold a half spectrum's values at `low_hz` and `high_hz` out to its ends.
+pub fn level_ends(db: &mut [f32], low_hz: f64, high_hz: f64, fs: f64) {
+    let res = fs / crate::session::DF_NF as f64;
+    let high = ((high_hz / res).floor() as usize).min(db.len() - 1);
+    let low = ((low_hz / res).floor() as usize).min(high);
+    let (vl, vh) = (db[low], db[high.max(1) - 1]);
+    db[..low].fill(vl);
+    if high > 0 {
+        db[high..].fill(vh);
+    }
+}
+
 impl Session {
+    /// 1/`fraction`-octave Gaussian smoothing of a dB half spectrum.
+    pub fn smooth_db(&mut self, db: &mut Vec<f32>, fraction: f64) {
+        let grid = self.chain.grid.get_or_insert_with(LogGrid::new);
+        grid.smooth(&mut self.fft_cache, db, fraction);
+    }
+
     /// DF average (dB) -> inverse calibration curve (dB), js/ash-synthesis.js stage order.
     pub fn eq_curve(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) -> Vec<f32> {
         let mut sorted = avg_db.to_vec();
@@ -112,20 +130,9 @@ impl Session {
             .iter()
             .map(|v| v.clamp(median - 20.0, median + 40.0) as f32)
             .collect();
-        // Level the spectrum ends.
-        let res = p.fs / crate::session::DF_NF as f64;
-        let high = ((p.high_hz / res).floor() as usize).min(DF_HALF - 1);
-        let low = ((p.low_hz / res).floor() as usize).min(high);
-        let (vl, vh) = (db[low], db[high.max(1) - 1]);
-        db[..low].fill(vl);
-        if high > 0 {
-            db[high..].fill(vh);
-        }
-        let mut cache = std::mem::take(&mut self.fft_cache);
-        let grid = self.chain.grid.get_or_insert_with(LogGrid::new);
-        grid.smooth(&mut cache, &mut db, 12.0);
-        grid.smooth(&mut cache, &mut db, p.smooth_n);
-        self.fft_cache = cache;
+        level_ends(&mut db, p.low_hz, p.high_hz, p.fs);
+        self.smooth_db(&mut db, 12.0);
+        self.smooth_db(&mut db, p.smooth_n);
         for (i, v) in db.iter_mut().enumerate() {
             let a = adj.get(i).map_or(0.0, |a| a * 0.8);
             let c = ctf.get(i).copied().unwrap_or(0.0);

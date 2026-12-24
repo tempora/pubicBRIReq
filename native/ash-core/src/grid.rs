@@ -2,6 +2,7 @@
 //! alignment, diffuse-field EQ. Workers hold the distinct measurements in
 //! use (`pairs`), not the grid.
 
+use crate::chain::{level_ends, DB_TO_LN};
 use crate::dsp::*;
 use crate::fft::*;
 use crate::session::{Session, AZIMS, DF_HALF, DF_NF, ELEVS, HRIR};
@@ -134,32 +135,34 @@ impl Session {
         }
     }
 
-    /// Mean dB spectrum (times `adj`, the sparse-dataset correction) ->
-    /// diffuse-field EQ. Also returns the smoothed plain and leveled
-    /// magnitudes behind it, `[2][DF_HALF]`.
+    /// Mean dB spectrum, corrected by the magnitudes `adj` for sparse datasets
+    /// -> diffuse-field EQ. Also returns the corrected spectrum and its leveled,
+    /// smoothed form, in dB, `[2][DF_HALF]`.
     pub fn grid_eq(&mut self, avg_db: &[f64], adj: &[f64], fir: &mut [f32], curves: &mut [f64]) {
-        let mag: Vec<f64> = (0..DF_HALF).map(|i| 10f64.powf(avg_db[i] / 20.0) * adj.get(i).copied().unwrap_or(1.0)).collect();
-        let mut buf = vec![0.0f32; DF_HALF];
         let (plain, leveled) = curves.split_at_mut(DF_HALF);
-        let put = |to: &mut [f64], from: &[f32]| to.iter_mut().zip(from).for_each(|(t, &f)| *t = f as f64);
-        smooth_gaussian_octave(&mut self.fft_cache, &mag, 6.0, &mut buf);
-        put(plain, &buf);
-        level_spectrum_ends(&mut self.fft_cache, &mag, 120.0, 18500.0, DF_NF as f64, 44100.0, 0.0, &mut buf);
-        for fraction in [12.0, 6.0] {
-            put(leveled, &buf);
-            smooth_gaussian_octave(&mut self.fft_cache, leveled, fraction, &mut buf);
-        }
-        put(leveled, &buf);
-        let inv: Vec<f64> = leveled.iter().map(|v| 1.0 / v.max(1e-12)).collect();
+        plain.copy_from_slice(avg_db);
+        plain.iter_mut().zip(adj).for_each(|(v, a)| *v += 20.0 * a.max(1e-12).log10());
+        let mut db: Vec<f32> = plain.iter().map(|&v| v as f32).collect();
+        level_ends(&mut db, 120.0, 18500.0, 44100.0);
+        self.smooth_db(&mut db, 12.0);
+        self.smooth_db(&mut db, 6.0);
+        leveled.iter_mut().zip(&db).for_each(|(l, &v)| *l = v as f64);
+        let ln: Vec<f64> = leveled.iter().map(|v| -v * DB_TO_LN).collect();
         let mut long = vec![0.0f32; 1024];
-        build_min_phase_filter(&mut self.fft64_cache, &inv, DF_NF, 1024, false, &mut long);
+        min_phase_from_ln(&mut self.fft64_cache, &ln, DF_NF, 1024, false, &mut long);
         fir.copy_from_slice(&long[..fir.len()]);
     }
 
-    /// dB spectrum of the `len`-tap minimum-phase filter for `mag`.
-    pub fn min_phase_db(&mut self, mag: &[f64], len: usize, out: &mut [f64]) {
+    /// dB spectrum of the `len`-tap minimum-phase filter for the dB curve `db`,
+    /// smoothed to 1/`fraction` octave first unless that is 0.
+    pub fn min_phase_db(&mut self, db: &[f64], fraction: f64, len: usize, out: &mut [f64]) {
+        let mut db: Vec<f32> = db.iter().map(|&v| v as f32).collect();
+        if fraction > 0.0 {
+            self.smooth_db(&mut db, fraction);
+        }
+        let ln: Vec<f64> = db.iter().map(|&v| v as f64 * DB_TO_LN).collect();
         let mut fir = vec![0.0f32; len];
-        build_min_phase_filter(&mut self.fft64_cache, mag, DF_NF, len, false, &mut fir);
+        min_phase_from_ln(&mut self.fft64_cache, &ln, DF_NF, len, false, &mut fir);
         let mut spec = vec![Complex::new(0.0f32, 0.0); DF_HALF];
         self.fft_cache.rfft_c(&fir, DF_NF, &mut spec);
         out.iter_mut().zip(&spec).for_each(|(o, c)| *o = 20.0 * (c.re.hypot(c.im) as f64).max(1e-12).log10());

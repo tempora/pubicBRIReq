@@ -1571,17 +1571,20 @@ async function buildAshHrirGridDatasetWorker(src, opts, session) {
   }
   const done = await Promise.all(shards.map(({ rec }) =>
     ashWorkerCall(rec, { type: "gridFinish", fir, sos, zeroPhase: Boolean(opts.suppZeroPhase) })));
-  return { flat: assemble(done), ctf: { mags: { plain, leveled, adj }, db: {} } };
+  return {
+    flat: assemble(done),
+    ctf: { curves: { plain, leveled, adj: adj && adj.map((v) => 20 * Math.log10(Math.max(v, 1e-12))) }, db: {} }
+  };
 }
 
 // dB curve of a dataset's common transfer function: "plain", "leveled" or
 // "adj" (null unless the dataset is sparse).
 function ashCtfDb(ctf, kind) {
-  if (!ctf || !ctf.mags[kind]) return null;
+  if (!ctf || !ctf.curves[kind]) return null;
   if (!ctf.db[kind]) {
     ctf.db[kind] = withAshMainHeap((ex, heap) => {
       const outPtr = heap.out(Float64Array, 32769);
-      ex.min_phase_db(heap.put(ctf.mags[kind]), kind === "adj" ? 1024 : 4096, outPtr);
+      ex.min_phase_db(heap.put(ctf.curves[kind]), kind === "plain" ? 6 : 0, kind === "adj" ? 1024 : 4096, outPtr);
       return heap.read(Float64Array, outPtr, 32769);
     });
   }

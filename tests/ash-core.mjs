@@ -803,6 +803,24 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
   const refDone = new Float64Array(n * 512);
   for (let c = 0; c < 2 * n; c++) refDone.set(sosFilterRef(convolveFftPlannedRef(refCells.subarray(c * 256, c * 256 + 256), plan).slice(0, 256), hp), c * 256);
   check("pairs_finish", resident(), refDone, -100);
+
+  // Correction EQ in dB vs the magnitude-domain reference.
+  const avgDb = Float64Array.from({ length: 32769 }, (_, k) => -20 + 6 * Math.sin(Math.log(k + 20) * 3) - k / 4000 + rnd() * 0.5);
+  const adj = Float64Array.from({ length: 32769 }, (_, k) => 1 + 0.3 * Math.sin(k / 3000));
+  const toDb = (m) => Float64Array.from(m, (v) => 20 * Math.log10(Math.max(v, 1e-12)));
+  for (const [name, corr] of [["", null], [" with sparse correction", adj]]) {
+    const A = allocWrite(Float64Array, avgDb), J = allocWrite(Float64Array, adj);
+    const FO = allocOut(Float32Array, 256), CO = allocOut(Float64Array, 2 * 32769), DO = allocOut(Float64Array, 32769);
+    ex.grid_eq(A.ptr, corr ? J.ptr : 0, FO.ptr, CO.ptr);
+    const mag = avgDb.map((v, k) => Math.pow(10, v / 20) * (corr ? corr[k] : 1));
+    const leveled = smoothOctaveAshRef(smoothOctaveAshRef(levelEndsRef(mag, 120, 18500, 65536, 44100, 0), 12), 6);
+    check(`grid_eq${name}`, FO.read().slice(), buildMinPhaseRef(leveled.map((v) => 1 / v), 65536, 1024).slice(0, 256), -100);
+    check(`grid_eq leveled curve${name} (dB)`, CO.read().slice(32769), toDb(leveled), -110);
+    ex.min_phase_db(CO.ptr, 6, 4096, DO.ptr);
+    const plain = buildMinPhaseRef(smoothOctaveAshRef(mag, 6), 65536, 4096);
+    check(`min_phase_db${name}`, DO.read().slice(), toDb(rfftMagRef(plain, 65536)), -100);
+    [A, J, FO, CO, DO].forEach(free);
+  }
 }
 
 // ---------- Synthesis engine (engine.rs, cells.rs) ----------
