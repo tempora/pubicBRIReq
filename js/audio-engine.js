@@ -365,6 +365,7 @@
         audioEngine.engineInfo = { kind: "error", version: "briq 1.0.0", reason };
         const msg = `DSP error (briq): ${reason}${audioEngine.activeBranch ? " — previous chain kept" : ""}`;
         console.warn(msg);
+        showToast(msg, "error", "dspErrorToast");
         for (const id of ["audioDspChainSummary", "liveDspChainSummary"]) {
           const el = document.getElementById(id);
           if (el) el.textContent = msg;

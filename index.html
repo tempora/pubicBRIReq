@@ -21,7 +21,7 @@
   <meta name="twitter:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <link rel="icon" type="image/png" sizes="512x512" href="media/favicon.png" />
   <link rel="apple-touch-icon" href="media/favicon.png" />
-  <link rel="stylesheet" href="css/tailwind.css?v=20261224-37" />
+  <link rel="stylesheet" href="css/tailwind.css?v=20261224-38" />
   
   
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1178,6 +1178,7 @@
 
     
     <div id="uiHiddenStatus" class="hidden" aria-hidden="true">
+      <div id="audioDspChainSummary"></div>
       <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
         
         <span class="flex-1"></span>
@@ -2009,8 +2010,6 @@
           </label>
       <div class="strip-track"><span id="audioTrackDot" class="hidden w-2.5 h-2.5 bg-mute shrink-0"></span><div id="audioTrackName" class="truncate font-medium">
                 No track loaded
-              </div><div id="audioDspChainSummary" class="not-blind truncate text-[11px] text-mute">
-                Live DSP: flat (0.0 dB)
               </div></div>
       <select id="audioTrackSelect" class="hidden lg-input px-2.5 py-1 text-xs tabular-nums max-w-[200px]" title="Switch between loaded audio test tracks"></select><button id="unloadAudioBtn" class="hidden lg-btn p-1.5 text-ink-2 hover:text-accent shrink-0" title="Remove current audio track">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -2071,35 +2070,35 @@
       live-routing, briq, MUSHRA studio, ASH toolset/synthesis/worker-pool,
       ui-tabs, theme, undo-redo, preset-library, upmix71
   -->
-  <script src="js/targets-and-state.js?v=20261224-37"></script>
-  <script src="js/brir-fft-and-parsers.js?v=20261224-37"></script>
-  <script src="js/calculation-engine.js?v=20261224-37"></script>
-  <script src="js/pipeline-rendering.js?v=20261224-37"></script>
-  <script src="js/peq-workbench.js?v=20261224-37"></script>
-  <script src="js/graph-rendering.js?v=20261224-37"></script>
-  <script src="js/ui-wiring.js?v=20261224-37"></script>
-  <script src="js/main-corrections.js?v=20261224-37"></script>
-  <script src="js/graph-interaction.js?v=20261224-37"></script>
-  <script src="js/export-handlers.js?v=20261224-37"></script>
-  <script src="js/audio-engine.js?v=20261224-37"></script>
-  <script src="js/audio-controls.js?v=20261224-37"></script>
-  <script src="js/live-routing.js?v=20261224-37"></script>
-  <script src="js/briq-worklet.js?v=20261224-37"></script>
-  <script src="js/mushra-loudness-and-generation.js?v=20261224-37"></script>
-  <script src="js/mushra-audition.js?v=20261224-37"></script>
-  <script src="js/ash-catalog.js?v=20261224-37"></script>
-  <script src="js/ash-toolset.js?v=20261224-37"></script>
-  <script src="js/ash-synthesis.js?v=20261224-37"></script>
-  <script src="js/ash-shared-jobs.js?v=20261224-37"></script>
-  <script src="js/ash-worker-pool.js?v=20261224-37"></script>
-  <script src="js/ash-webgpu.js?v=20261224-37"></script>
-  <script src="js/room-drawer.js?v=20261224-37"></script>
-  <script src="js/ui-tabs.js?v=20261224-37"></script>
-  <script src="js/theme.js?v=20261224-37"></script>
-  <script src="js/undo-redo.js?v=20261224-37"></script>
-  <script src="js/preset-library.js?v=20261224-37"></script>
-  <script src="js/upmix71.js?v=20261224-37"></script>
-  <script src="js/upmix71-synth.js?v=20261224-37"></script>
+  <script src="js/targets-and-state.js?v=20261224-38"></script>
+  <script src="js/brir-fft-and-parsers.js?v=20261224-38"></script>
+  <script src="js/calculation-engine.js?v=20261224-38"></script>
+  <script src="js/pipeline-rendering.js?v=20261224-38"></script>
+  <script src="js/peq-workbench.js?v=20261224-38"></script>
+  <script src="js/graph-rendering.js?v=20261224-38"></script>
+  <script src="js/ui-wiring.js?v=20261224-38"></script>
+  <script src="js/main-corrections.js?v=20261224-38"></script>
+  <script src="js/graph-interaction.js?v=20261224-38"></script>
+  <script src="js/export-handlers.js?v=20261224-38"></script>
+  <script src="js/audio-engine.js?v=20261224-38"></script>
+  <script src="js/audio-controls.js?v=20261224-38"></script>
+  <script src="js/live-routing.js?v=20261224-38"></script>
+  <script src="js/briq-worklet.js?v=20261224-38"></script>
+  <script src="js/mushra-loudness-and-generation.js?v=20261224-38"></script>
+  <script src="js/mushra-audition.js?v=20261224-38"></script>
+  <script src="js/ash-catalog.js?v=20261224-38"></script>
+  <script src="js/ash-toolset.js?v=20261224-38"></script>
+  <script src="js/ash-synthesis.js?v=20261224-38"></script>
+  <script src="js/ash-shared-jobs.js?v=20261224-38"></script>
+  <script src="js/ash-worker-pool.js?v=20261224-38"></script>
+  <script src="js/ash-webgpu.js?v=20261224-38"></script>
+  <script src="js/room-drawer.js?v=20261224-38"></script>
+  <script src="js/ui-tabs.js?v=20261224-38"></script>
+  <script src="js/theme.js?v=20261224-38"></script>
+  <script src="js/undo-redo.js?v=20261224-38"></script>
+  <script src="js/preset-library.js?v=20261224-38"></script>
+  <script src="js/upmix71.js?v=20261224-38"></script>
+  <script src="js/upmix71-synth.js?v=20261224-38"></script>
   <script>
     // Disk app-shell cache (sw.js): repeat loads serve versioned scripts /
     // WASM from Cache Storage instead of revalidating against the CDN on
