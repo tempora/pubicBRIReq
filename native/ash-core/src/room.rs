@@ -1,6 +1,6 @@
 //! One room pair of the engine: level, fade, delay, LF high-pass, spectra.
 
-use crate::cells::decay_len;
+use crate::cells::{decay_len, DECAY};
 use crate::fft::*;
 use crate::session::{Session, DF_HALF, DF_NF};
 use crate::dsp::fast_pow_to_db_f32;
@@ -9,8 +9,6 @@ use crate::spectrum::normalize_band_db_sum;
 /// Samples normalize_brir_band looks at, and its band in Hz.
 const LEVEL_LEN: usize = 10000;
 const BAND: [f64; 2] = [600.0, 1400.0];
-/// 200 dB: the high-pass is not run on input further away than this.
-const DECAY: f64 = 23.0;
 
 pub struct RoomParams<'a> {
     /// The fade window is 1 before `fade_start`, `fade`, then 0.

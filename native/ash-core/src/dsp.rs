@@ -84,11 +84,16 @@ fn sos_filter_backward_inplace(
 /// scipy sosfiltfilt (padtype 'even', padlen=min(20000,n-1)), js/ash-toolset.js port.
 /// Runs backward pass in-place without reversing and stops at `padlen`.
 pub fn sos_filtfilt_inplace(buf: &mut [f32], sos: &[f64], scratch: &mut Vec<f32>) {
+    sos_filtfilt_padded(buf, sos, 20000, scratch);
+}
+
+/// The same with at most `pad` samples reflected at either end.
+pub fn sos_filtfilt_padded(buf: &mut [f32], sos: &[f64], pad: usize, scratch: &mut Vec<f32>) {
     let n = buf.len();
     if n <= 1 || sos.is_empty() {
         return;
     }
-    let padlen = (n - 1).min(20000);
+    let padlen = (n - 1).min(pad);
     let total = n + 2 * padlen;
     scratch.resize(total, 0.0);
     scratch[padlen..padlen + n].copy_from_slice(buf);

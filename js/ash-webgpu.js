@@ -179,6 +179,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
       gpu.filter = device.createComputePipelineAsync({
         layout: "auto", compute: { module: device.createShaderModule({ code: filterWgsl }), entryPoint: "main" }
       }).catch(() => null);
+      gpu.filter.then((pipeline) => { if (gpu) gpu.filterNow = pipeline; });
       // The full grid with 4 modes and a 7-sector room.
       createStaging(25 * NAZ * 2 * (NS + 4) * 4 + 7 * 16 * H);
       // 4 modes = default zero-phase crossover, 0 = no LF extension.
@@ -209,7 +210,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
   // generations; queue.writeBuffer takes about twice as long at this size.
   function createStaging(size) {
     const buffer = gpu.device.createBuffer({ size, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
-    gpu.staging = { buffer, size, mapped: Promise.resolve(), range: buffer.getMappedRange(), used: 0, copies: [] };
+    gpu.staging = { buffer, size, mapped: Promise.resolve(), ready: true, range: buffer.getMappedRange(), used: 0, copies: [] };
     return gpu.staging;
   }
   async function staging(size) {
@@ -251,8 +252,9 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
   // Only valid once the copies are submitted.
   function stageRemap(s) {
     if (s.range) return;
+    s.ready = false;
     s.mapped = s.buffer.mapAsync(GPUMapMode.WRITE);
-    s.mapped.catch(() => {});
+    s.mapped.then(() => { s.ready = true; }, () => {});
   }
 
   function encode(encoder, pipeline, buffers, x, y = 1) {
@@ -287,10 +289,11 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
   }
 
   // Jobs share the staging buffer and caches, so they run one at a time.
-  let last = Promise.resolve();
+  let last = Promise.resolve(), jobs = 0;
   function exclusive(job) {
+    jobs++;
     const run = last.then(job);
-    last = run.catch(() => {});
+    last = run.catch(() => {}).then(() => { jobs--; });
     return run;
   }
 
@@ -330,8 +333,10 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
         } catch (err) { await result.catch(() => {}); throw err; }
       }
       const avg = await result;
-      if (!avg.every(Number.isFinite)) throw new Error("non-finite average");
-      return Float64Array.from(avg);
+      let sum = 0;
+      for (let i = 0; i < avg.length; i++) sum += avg[i];
+      if (!Number.isFinite(sum)) throw new Error("non-finite average");
+      return new Float64Array(avg);
     } catch (err) {
       ["staging", "cells", "modes", "room", "sub", "matrix", "raw"].forEach(drop);
       throw err;
@@ -340,8 +345,38 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     }
   }
 
+  const roomSize = (room) => room.groups * 16 * H;
+
+  // Views of upload memory for a raw grid and room spectra that are still being
+  // computed, or null if it is in use. Without returning to the event loop, fill
+  // them and call `send` with the keys `calibrate` will use (null = not new).
+  function openUpload(gridBytes, roomBytes) {
+    const s = gpu && gpu.ok && !jobs ? gpu.staging : null;
+    if (!s || !s.ready || s.size < gridBytes + roomBytes) return null;
+    if (!s.range) s.range = s.buffer.getMappedRange();
+    return {
+      grid: new Uint8Array(s.range, 0, gridBytes),
+      room: new Uint8Array(s.range, gridBytes, roomBytes),
+      send({ cellsKey, hp, room }) {
+        s.copies = [];
+        if (cellsKey) stagedBuffer("raw", cellsKey, gridBytes, (b) => s.copies.push([0, b, 0, gridBytes]));
+        if (room) stagedBuffer("room", room, roomBytes, (b) => s.copies.push([gridBytes, b, 0, roomBytes]));
+        const encoder = gpu.device.createCommandEncoder();
+        stageCopies(s, encoder);
+        // Filter the cells too if this high-pass has been used before.
+        if (cellsKey && gpu.filterNow && gpu.matrix && gpu.matrix.key === JSON.stringify(hp)) {
+          const cells = stagedBuffer("cells", cellsKey, gridBytes / NS * (NS + 4), () => {});
+          encode(encoder, gpu.filterNow, [gpu.raw.buffer, gpu.matrix.buffer, cells], gridBytes / (16 * NS));
+        }
+        gpu.device.queue.submit([encoder.finish()]);
+        stageRemap(s);
+      }
+    };
+  }
+
   return {
     start,
+    openUpload,
     ready: () => Boolean(gpu && gpu.ok),
 
     // Mean dB spectrum of the HRIR grid `[25][72][2][256]`.
@@ -356,9 +391,12 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
       return exclusive(async () => {
         const pipeline = rawGrid && nb === 4 ? await gpu.filter : null;
         if (rawGrid && !pipeline) onSubmitted();
-        return averageDb(eis.length, nb, eis.length * perElev + room.groups * 16 * H, (up, temp) => {
+        const newCells = gpu.cells?.key !== cellsKey;
+        const gridSize = !newCells ? 0 : !pipeline ? eis.length * perElev : gpu.raw?.key === cellsKey ? 0 : rawGrid.byteLength;
+        const size = gridSize + (room.groups && gpu.room?.key !== room ? roomSize(room) : 0);
+        return averageDb(eis.length, nb, size, (up, temp) => {
           let filter = null;
-          if (pipeline && gpu.cells?.key !== cellsKey) {
+          if (pipeline && newCells) {
             const grid = stagedBuffer("raw", cellsKey, rawGrid.byteLength, (b) =>
               stageRange(up, b, 0, rawGrid.byteLength).set(new Uint8Array(rawGrid.buffer, rawGrid.byteOffset, rawGrid.byteLength)));
             const matrix = cached("matrix", JSON.stringify(hp), () => withAshMainHeap((_, heap) => {
@@ -383,8 +421,8 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
               ex.engine_modes(ptr);
               return heap.read(Float32Array, ptr, nb * 2 * H);
             })) : null,
-            room: room.groups ? stagedBuffer("room", room, room.groups * 16 * H, (b) => {
-              const dst = stageRange(up, b, 0, room.groups * 16 * H);
+            room: room.groups ? stagedBuffer("room", room, roomSize(room), (b) => {
+              const dst = stageRange(up, b, 0, roomSize(room));
               room.spectra.forEach((x, g) => dst.set(new Uint8Array(x.buffer, x.byteOffset, x.byteLength), g * 16 * H));
             }) : null,
             group: temp(upload(Uint32Array.from(room.groupOfAz))),

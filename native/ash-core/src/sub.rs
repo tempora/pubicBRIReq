@@ -1,10 +1,16 @@
 //! LF-extension (sub) BRIR: level, shift and polarity against the BRIR sample
 //! (js/ash-synthesis.js Stage 4), then low-pass and fade.
 
-use crate::cells::ring_len;
+use crate::cells::{decay_len, DECAY};
 use crate::dsp::*;
 use crate::fft::*;
 use crate::session::Session;
+
+/// Whether two buffers hold the same bits; float `==` is not vectorized.
+fn same<T>(a: &[T], b: &[T]) -> bool {
+    let words = |x: &[T]| unsafe { std::slice::from_raw_parts(x.as_ptr().cast::<u32>(), std::mem::size_of_val(x) / 4) };
+    a.len() == b.len() && words(a).chunks(1024).zip(words(b).chunks(1024)).all(|(a, b)| a.iter().zip(b).fold(0, |d, (a, b)| d | (a ^ b)) == 0)
+}
 
 /// A leveled sub and its alignment band, reusable for any BRIR sample.
 pub struct SubAlign {
@@ -215,7 +221,7 @@ impl Session {
         let nfft = sample.len();
         let filters = [lf.align_lp, lf.lp].concat();
         if !cached.as_ref().is_some_and(|c| {
-            c.nfft == nfft && c.fc == lf.fc && c.fb == lf.fb && c.filters == filters && c.fade == fade && c.sub == lf.sub
+            c.nfft == nfft && c.fc == lf.fc && c.fb == lf.fb && c.filters == filters && same(&c.fade, fade) && same(&c.sub, lf.sub)
         }) {
             let mut c = SubAlign::new(self, lf.sub, lf.align_lp, lf.fc, nfft);
             c.revision = cached.as_ref().map_or(0, |old| old.revision);
@@ -225,8 +231,9 @@ impl Session {
         let c = cached.as_mut().unwrap();
         // The search only sees the start; later input matters no further than
         // the filter's memory reaches.
-        let mut lp = sample[..(c.span() + ring_len(lf.align_lp)).min(nfft)].to_vec();
-        sos_filtfilt_inplace(&mut lp, lf.align_lp, &mut self.sos_scratch);
+        let ring = decay_len(lf.align_lp, DECAY).min(20000);
+        let mut lp = sample[..(c.span() + ring).min(nfft)].to_vec();
+        sos_filtfilt_padded(&mut lp, lf.align_lp, ring, &mut self.sos_scratch);
         lp.resize(nfft, 0.0);
         let (shift, pol) = c.search(&lp);
         if c.placed != Some((shift, pol)) {

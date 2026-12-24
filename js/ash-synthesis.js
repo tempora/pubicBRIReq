@@ -15,6 +15,8 @@
         ashEngineHolds.grid = ashEngineHolds.room = null;
         releaseAshDatasetCaches();
         releaseAshSharedSources();
+        releaseAshKept();
+        ashFade = null;
         // Reloaded from the parsed IDB cache (or the persisted user blob).
         releaseSofaIr(ashState.loadedListenerSofa);
         releaseSofaIr(ashState.loadedRoomIr?.sofa);
@@ -74,9 +76,19 @@
       return dirs ? 1 / Math.max(1e-12, Math.pow(10, sums.reduce((s, r) => s + r.sumDb, 0) / dirs / 20)) : 1;
     }
 
+    // The last fade window; the same object also marks its copy in the engine's memory.
+    let ashFade = null; // { key, win }
+    function ashFadeWindow(nFft, fadeStartMs, fs) {
+      const key = [nFft, fadeStartMs, fs].join();
+      if (!ashFade || ashFade.key !== key) ashFade = { key, win: buildAshFadeWindow(nFft, fadeStartMs, fs) };
+      return ashFade.win;
+    }
+
     // Build a new grid and room in shared memory, as far as the page and the
     // datasets allow; ashHrirGridFlat and stageAshRoom then find them ready.
-    async function buildAshShared(sofa, gridOpts, room, p, hp, spectra, workers) {
+    // Finished parts go into WebGPU's upload memory meanwhile. `cellsKeyOf()` is
+    // the key of the raw grid there, null if WebGPU does not take it.
+    async function buildAshShared(gpu, cellsKeyOf, sofa, gridOpts, room, p, hp, spectra, workers) {
       if (!ashSharedControl()) return;
       const cached = ashGridCache, gridKey = ashGridKey(gridOpts);
       const newGrid = !(cached && cached.src === sofa && cached.key === gridKey);
@@ -91,8 +103,16 @@
       const finishGrid = newGrid && postAshSharedGrid(sofa, gridOpts);
       if (finishGrid) ashGridCache = ashEngineHolds.grid = null;
       if (!finishRoom && !finishGrid) return;
+      const sendGrid = finishGrid && cellsKeyOf();
+      const upload = gpu && gpu.openUpload(sendGrid ? finishGrid.bytes : 0, finishRoom ? finishRoom.bytes : 0);
+      const parts = { [ASH_JOB_SLOTS.grid]: sendGrid && [finishGrid, upload?.grid], [ASH_JOB_SLOTS.room]: finishRoom && [finishRoom, upload?.room] };
+      const copyPart = (slot, i) => {
+        if (!parts[slot]) return;
+        const [{ ptr, bytes, jobBytes }, dst] = parts[slot], at = i * jobBytes;
+        dst.set(new Uint8Array(ashMainCoreState.ex.memory.buffer, ptr + at, Math.min(jobBytes, bytes - at)), at);
+      };
       try {
-        runAshSharedJobs();
+        runAshSharedJobs(upload && copyPart);
       } catch (err) {
         console.warn("Shared-memory build failed, using messages:", err);
         return;
@@ -103,6 +123,11 @@
         ashGridCache = { src: sofa, key: gridKey, built };
         ashEngineHolds.grid = built.flat;
         ashEngineHolds.gridRevision++;
+      }
+      if (upload && (sendGrid || finishRoom)) {
+        upload.send({ cellsKey: sendGrid ? cellsKeyOf() : null, hp, room: finishRoom ? ashEngineHolds.room : null });
+        // Commands leave the page only once it returns to the event loop.
+        if (globalThis.scheduler?.yield) await scheduler.yield();
       }
     }
 
@@ -349,7 +374,7 @@
           const hp = useSub ? { sos: sos[2], fb: fbFiltering } : null;
 
           // ---- Room and HRIR grid are independent, so they overlap.
-          const fadeWin = buildAshFadeWindow(nFft, fadeStartMs, fs);
+          const fadeWin = ashFadeWindow(nFft, fadeStartMs, fs);
           const roomArgs = [measRt60Ms > 0 ? room : null,
             { nFft, fadeStartMs, fadeWin, erDelaySmp, flAzDeg: spkFl.azDeg, frAzDeg: spkFr.azDeg }, hp, Boolean(gpu), workers];
           const gridOpts = {
@@ -361,7 +386,17 @@
             workerSession: workers,
             onProgress: async (frac, label) => { await updateProg(8 + frac * 16, label); }
           };
-          await buildAshShared(sofa, gridOpts, ...roomArgs);
+          const eis = processElevs.map((e) => Math.trunc((e + 60) / 5));
+          const deferBase = Boolean(gpu && core.engine_finish_base);
+          const elevMask = eis.reduce((m, ei) => m | (1 << ei), 0);
+          // On full grids, the GPU can filter the cells for calibration
+          // while WASM prepares the same directions for render and peak.
+          // Keep the parametric optimizer on its original input trajectory.
+          const gpuCells = deferBase && !!core.engine_cell_matrix && !isParametricCalib &&
+            useSub && fbFiltering && sos[2].length === 2 &&
+            forceSym !== "Mirror Left" && forceSym !== "Mirror Right" && eis.length === ASH_GRID_ELEVS.length;
+          const cellsKey = () => JSON.stringify([ashEngineHolds.gridRevision, hp, forceSym, eis, gpuCells]);
+          await buildAshShared(gpu, () => (gpuCells ? cellsKey() : null), sofa, gridOpts, ...roomArgs);
           const stagedRoom = stageAshRoom(...roomArgs);
           stagedRoom.catch(() => {});
           const [built, roomHeld] = await Promise.all([
@@ -381,27 +416,17 @@
           // sample for LF division, sub alignment and crop, regardless of the
           // exported positions.
           await updateProg(34, "Stage 4/6: Integrating HRIRs and reverberation...");
-          const eis = processElevs.map((e) => Math.trunc((e + 60) / 5));
-          const deferBase = Boolean(gpu && core.engine_finish_base);
-          const elevMask = eis.reduce((m, ei) => m | (1 << ei), 0);
-          // On full grids, the GPU can filter the cells for calibration
-          // while WASM prepares the same directions for render and peak.
-          // Keep the parametric optimizer on its original input trajectory.
-          const gpuCells = deferBase && !!core.engine_cell_matrix && !isParametricCalib &&
-            useSub && fbFiltering && sos[2].length === 2 &&
-            forceSym !== "Mirror Left" && forceSym !== "Mirror Right" && eis.length === ASH_GRID_ELEVS.length;
           withAshMainHeap((ex, heap) => {
-            let subPtr = 0;
-            if (useSub) {
-              const sub = new Float32Array(2 * nFft);
+            const subPtr = !useSub ? 0 : ashKeep("sub", [subRows, nFft], 8 * nFft, (ptr) => {
+              const sub = new Float32Array(ex.memory.buffer, ptr, 2 * nFft);
               const avail = Math.min(65536, subRows[0].length, nFft); // upstream CN.N_FFT fill quirk
               for (let c = 0; c < 2; c++) sub.set(subRows[c].subarray(0, avail), c * nFft);
-              subPtr = heap.put(sub);
-            }
+            });
+            const fadePtr = ashKeep("fade", [fadeWin], 8 * nFft, (ptr) => new Float64Array(ex.memory.buffer, ptr, nFft).set(fadeWin));
             const flat = Float64Array.from(sos.flat().flatMap((q) => [q.b0, q.b1, q.b2, q.a1, q.a2]));
             const outPtr = heap.out(Float64Array, 2);
             ex.engine_prepare(gridScale, forceSym === "Mirror Left" ? 1 : forceSym === "Mirror Right" ? 2 : 0,
-              subPtr, heap.put(fadeWin),
+              subPtr, fadePtr,
               heap.put(flat), sos[0].length, sos[1].length, sos[2].length, fbFiltering ? 1 : 0, lfXover, tailCropDb,
               gpuCells ? 0 : elevMask, outPtr, deferBase ? 1 : 0);
             [prep.avgMagB, prep.cropIndex] = heap.read(Float64Array, outPtr, 2);
@@ -421,7 +446,7 @@
             try {
               prep.avgDb = await gpu.calibrate({
                 onSubmitted: finishBase, rawGrid: gpuCells ? built.flat : null,
-                eis, hp, cellsKey: JSON.stringify([ashEngineHolds.gridRevision, hp, forceSym, eis, gpuCells]),
+                eis, hp, cellsKey: cellsKey(),
                 room: roomHeld, hasSub: useSub, roomGain: roomHeld.gain / (prep.avgMagB > 0 ? prep.avgMagB : 1), nFft
               });
             } catch (err) {

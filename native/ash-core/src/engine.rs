@@ -5,7 +5,7 @@
 use crate::cells::HpModel;
 use crate::dsp::*;
 use crate::fft::*;
-use crate::session::{Session, AZIMS, ELEVS, HRIR};
+use crate::session::{Session, AZIMS, DF_NF, ELEVS, HRIR};
 use crate::sub::SubAlign;
 
 /// Samples convolved exactly by the peak scan; later ones are only bounded.
@@ -180,9 +180,14 @@ impl Session {
         let bin = |hz: f64| (hz * nfft as f64 / 44100.0) as usize;
         let bins = bin(50.0)..bin(180.0);
         if e.sample_band.is_empty() {
-            let mut spec = vec![Complex::new(0.0f32, 0.0); nfft / 2 + 1];
-            self.fft_cache.rfft_c(&e.sample, nfft, &mut spec);
-            e.sample_band = spec[bins.clone()].to_vec();
+            let sample = &e.sample[..e.sample.iter().rposition(|&v| v != 0.0).map_or(0, |i| i + 1)];
+            e.sample_band = if nfft == DF_NF {
+                self.fft_cache.rfft64k().rfft_bins(sample, bins.start, bins.end).collect()
+            } else {
+                let mut spec = vec![Complex::new(0.0f32, 0.0); nfft / 2 + 1];
+                self.fft_cache.rfft_c(sample, nfft, &mut spec);
+                spec[bins.clone()].to_vec()
+            };
         }
         let sum: f64 = bins
             .clone()

@@ -1360,6 +1360,25 @@ function releaseAshSharedSources() {
   ashShared.sources = {};
 }
 
+// `size` bytes of the main core's memory kept until `key` changes (compared by
+// element) or the caches are released; `fill(ptr)` writes the zeroed memory.
+const ashKept = {};
+function ashKeep(name, key, size, fill) {
+  const ex = ashMainCoreState.ex, held = ashKept[name];
+  if (held && key.every((k, i) => k === held.key[i])) return held.ptr;
+  if (held) ex.free_bytes(held.ptr, held.size);
+  const ptr = ex.alloc_bytes(size);
+  ashKept[name] = { key, ptr, size };
+  fill(ptr);
+  return ptr;
+}
+function releaseAshKept() {
+  for (const name of Object.keys(ashKept)) {
+    ashMainCoreState.ex.free_bytes(ashKept[name].ptr, ashKept[name].size);
+    delete ashKept[name];
+  }
+}
+
 // Hand out `count` jobs of a slot; runAshSharedJobs() completes them.
 function postAshSharedJobs(slot, names, args, count) {
   const ex = ashMainCoreState.ex;
@@ -1367,6 +1386,7 @@ function postAshSharedJobs(slot, names, args, count) {
   names.forEach((k, i) => { ctl[slot + 4 + i] = args[k]; });
   ctl[1] = ex.memory.buffer.byteLength / 65536;
   ctl[slot + 3] = 0;
+  ctl.fill(0, ASH_JOB_FLAGS[slot], ASH_JOB_FLAGS[slot] + count);
   Atomics.store(ctl, slot + 2, 0);
   Atomics.store(ctl, slot + 1, count);
   Atomics.store(ctl, slot, 0); // open for claims from here on
@@ -1375,20 +1395,33 @@ function postAshSharedJobs(slot, names, args, count) {
 }
 // The main thread works through the open slots too and then waits for the
 // workers without returning to the event loop: at most one job's length.
-function runAshSharedJobs() {
+// `onDone(slot, i)` is called here for every finished job, as early as possible.
+function runAshSharedJobs(onDone) {
   const ex = ashMainCoreState.ex;
   const ctl = new Int32Array(ex.memory.buffer, ashShared.ctl, ASH_JOB_CTL_WORDS);
-  ashRunSharedJobs(ex, ashShared.buffers, ex.memory, ctl);
+  const waiting = onDone ? Object.values(ASH_JOB_SLOTS).flatMap((slot) => Array.from({ length: ctl[slot + 1] }, (_, i) => [slot, i])) : [];
+  const collect = () => {
+    for (let k = waiting.length - 1; k >= 0; k--) {
+      const [slot, i] = waiting[k];
+      if (!Atomics.load(ctl, ASH_JOB_FLAGS[slot] + i)) continue;
+      waiting[k] = waiting[waiting.length - 1];
+      waiting.pop();
+      onDone(slot, i);
+    }
+  };
+  ashRunSharedJobs(ex, ashShared.buffers, ex.memory, ctl, onDone && collect);
   const limit = performance.now() + 2000;
   for (const slot of Object.values(ASH_JOB_SLOTS)) {
     if (!ctl[slot + 1]) continue;
     while (Atomics.load(ctl, slot + 2) < ctl[slot + 1]) {
+      collect();
       if (performance.now() > limit) { ashShared.broken = true; throw new Error("ASH shared jobs timed out"); }
     }
     Atomics.store(ctl, slot, ASH_JOB_CLOSED);
     ctl[slot + 1] = 0;
     if (ctl[slot + 3]) { ashShared.broken = true; throw new Error("ASH shared job failed"); }
   }
+  collect();
 }
 
 // Room jobs for stageAshRoom, straight into the engine. Returns a function to
@@ -1412,12 +1445,13 @@ function postAshSharedRoom(room, p, hp, wantSpectra) {
     src, srcLen: room.sectors[0][0].length, nFft: p.nFft, dst, spec, sample: ex.engine_sample_ptr(), sampleGroup: groupOfAz[6], sums,
     fade: put("roomFade", fade), fadeLen: fade.length, fadeStart, delay: p.erDelaySmp, sos: put("roomSos", sos), nSec: sos.length / 5, fb: hp && hp.fb ? 1 : 0
   }, groups);
-  return () => {
+  const finish = () => {
     const mem = ex.memory.buffer, s = new Float64Array(mem, sums, 2 * groups);
     const gain = ashRoomGain(Array.from({ length: groups }, (_, g) => ({ sumDb: s[2 * g], count: s[2 * g + 1] })));
     ex.engine_room_gain(gain);
     return { groupOfAz, groups, gain, spectra: spec ? Array.from({ length: groups }, (_, g) => new Float32Array(mem, spec + g * 4 * half, half)) : null };
   };
+  return Object.assign(finish, { ptr: spec, bytes: spec ? groups * 4 * half : 0, jobBytes: 4 * half });
 }
 
 // The same for a precompiled grid: its result is a view of the engine's grid.
@@ -1432,7 +1466,8 @@ function postAshSharedGrid(sofa, opts) {
   postAshSharedJobs(ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, {
     src, dirs, perJob, nRecv: sofa.nReceivers, irLen: sofa.irLen, keep: Math.min(ASH_TOTAL_SAMPLES_HRIR, sofa.irLen), lp: lpPtr, nSec: lp.length, dst
   }, Math.ceil(dirs / perJob));
-  return () => ({ flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null });
+  const finish = () => ({ flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null });
+  return Object.assign(finish, { ptr: dst, bytes: dirs * 2048, jobBytes: perJob * 2048 });
 }
 
 // Workers hold one session's grid/room/EQ state, so concurrent sessions (a

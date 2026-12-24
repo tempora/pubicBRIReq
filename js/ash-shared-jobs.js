@@ -7,10 +7,12 @@
  *
  * Control block, Int32: [0] batch counter the workers wait on, [1] size of the
  * shared memory in 64 KiB pages, then one slot per job type: next job, job
- * count, jobs done, jobs failed, arguments.
+ * count, jobs done, jobs failed, arguments; from ASH_JOB_FLAGS on, one word
+ * per job that is 1 once it is done.
  */
 const ASH_JOB_SLOTS = { room: 16, grid: 48 };
-const ASH_JOB_CTL_WORDS = 80;
+const ASH_JOB_FLAGS = { [ASH_JOB_SLOTS.room]: 80, [ASH_JOB_SLOTS.grid]: 144 };
+const ASH_JOB_CTL_WORDS = 144 + 256;
 const ASH_JOB_CLOSED = 1 << 30; // "next job" of a slot without a batch
 const ASH_ROOM_ARGS = ["src", "srcLen", "nFft", "dst", "spec", "sample", "sampleGroup", "sums", "fade", "fadeLen", "fadeStart", "delay", "sos", "nSec", "fb"];
 const ASH_GRID_ARGS = ["src", "dirs", "perJob", "nRecv", "irLen", "keep", "lp", "nSec", "dst"];
@@ -59,9 +61,9 @@ function ashGridJob(ex, own, shared, a, j) {
   new Float32Array(shared, a.dst + 4 * from * 512, n * 512).set(new Float32Array(mem, out, n * 512));
 }
 
-// Claim and run jobs until every slot is empty. The next batch may open, and
-// the memory may have grown, between any two claims.
-function ashRunSharedJobs(ex, own, memory, ctl) {
+// Claim and run jobs until every slot is empty, calling `between` after each.
+// The next batch may open, and the memory may have grown, between any two claims.
+function ashRunSharedJobs(ex, own, memory, ctl, between) {
   for (const [slot, names, job] of [[ASH_JOB_SLOTS.room, ASH_ROOM_ARGS, ashRoomJob], [ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, ashGridJob]]) {
     for (;;) {
       const i = Atomics.add(ctl, slot, 1);
@@ -74,7 +76,9 @@ function ashRunSharedJobs(ex, own, memory, ctl) {
         console.error("ASH shared job failed:", err);
         Atomics.add(ctl, slot + 3, 1);
       }
+      Atomics.store(ctl, ASH_JOB_FLAGS[slot] + i, 1);
       Atomics.add(ctl, slot + 2, 1);
+      if (between) between();
     }
   }
 }

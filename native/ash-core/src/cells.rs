@@ -33,6 +33,9 @@ pub fn ring_len(sos: &[f64]) -> usize {
     decay_len(sos, 30.0).clamp(HRIR, N - HRIR)
 }
 
+/// Nepers in 200 dB: how far away input may be before filters ignore it.
+pub const DECAY: f64 = 23.0;
+
 /// Samples until every mode of the cascade has decayed by `nepers`.
 pub fn decay_len(sos: &[f64], nepers: f64) -> usize {
     let radius = sos.chunks_exact(5).fold(0.0f64, |m, s| {
