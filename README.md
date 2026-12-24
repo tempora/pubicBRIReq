@@ -156,7 +156,7 @@ js/                 Classic scripts sharing one global scope (see AGENTS.md)
   briq-worklet.js             briq WASM engine bridge (native/briq, vendor/briq/)
   briq-program.js           Chain document -> briq program compiler
   briq-processor.js         briq AudioWorklet processor (not a page script)
-  ui-tabs.js / theme.js    Tabs/popovers · Dark/light/auto theme
+  ui-tabs.js / theme.js    Tabs/popovers · Dark/light theme from the system
 tests/              equivalence, worklet-equivalence and live-regression gates
 golden/             Upstream ASH golden BRIRs + expectations (see golden/README.md)
 ```

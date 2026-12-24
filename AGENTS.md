@@ -117,9 +117,8 @@ respectfully if a request rests on a wrong premise.
    before the vendor engine was removed); `tests/engine-benchmark.py` measures
    render/create/size against a baseline tree. The reference chain in
    `test_suite/` is the ground truth.
-3. **Theme contract:** cookie `theme_preference` (`auto|light|dark`, 365 d);
-   `<html data-theme>` is always resolved to `dark`/`light`, never `auto`.
-   The tab-bar button cycles Auto → Light → Dark.
+3. **Theme:** follows `prefers-color-scheme`; there is no toggle or saved
+   preference. `<html data-theme>` is always `dark` or `light`.
 4. **Removed features stay removed** unless explicitly re-requested: Dry/Wet
    slider/buttons, the ISO frequency matrix table, and the MUSHRA
    speaker-target-finder (per-stimulus tag questions + predicted-target

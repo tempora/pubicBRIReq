@@ -21,7 +21,7 @@
   <meta name="twitter:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <link rel="icon" type="image/png" sizes="512x512" href="media/favicon.png" />
   <link rel="apple-touch-icon" href="media/favicon.png" />
-  <link rel="stylesheet" href="css/tailwind.css?v=20261224-35" />
+  <link rel="stylesheet" href="css/tailwind.css?v=20261224-36" />
   
   
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -260,8 +260,6 @@
     }
     #rail nav button:hover, #rail nav button[aria-expanded="true"], #rail nav button[aria-selected="true"] { color: rgb(var(--c-ink)); }
     #rail nav button[aria-expanded="true"], #rail nav button[aria-selected="true"] { font-weight: 600; }
-    .theme-btn { padding: 0 16px; color: rgb(var(--c-ink-2)); }
-    .theme-btn:hover { color: rgb(var(--c-ink)); }
     [data-ui-tab-panel][hidden], [data-drawer-panel][hidden] { display: none !important; }
 
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; padding: 10px 14px 6px 8px; flex-shrink: 0; }
@@ -404,7 +402,7 @@
       #rail nav button { padding: 14px 9px; }
       .rail-brand { display: none; }
       #rail { scrollbar-width: none; }
-      #rail nav button, #rail .theme-btn { flex-shrink: 0; }
+      #rail nav button { flex-shrink: 0; }
       .strip > div:has(#audioMuteBtn), .strip > div:has(#meterBarL) { display: none; }
       #uiTabBar { margin: 0 0 0 auto; }
       .workspace { grid-area: 2 / 1; }
@@ -419,9 +417,7 @@
   <script>
   (function(){
       try{
-          var m=document.cookie.match(/(^| )theme_preference=([^;]+)/);
-          var saved=m?m[2]:'auto';
-          if(saved!=='light'&&saved!=='dark')saved=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+          var saved=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
           document.documentElement.setAttribute('data-theme',saved);
           var meta=document.getElementById('theme-color-meta');
           if(meta)meta.setAttribute('content',saved==='dark'?'#0d0e0e':'#efefef');
@@ -486,11 +482,6 @@
 <button type="button" role="tab" id="uiTabBtn-live" data-ui-tab-btn="live" class="ui-tab-btn" aria-selected="false" tabindex=-1 aria-controls="liveWorkspacePanel">Live</button>
 <button type="button" role="tab" id="uiTabBtn-mushra" data-ui-tab-btn="mushra" class="ui-tab-btn" aria-selected="false" tabindex=-1 aria-controls="mushraStudioSection">MUSHRA</button>
 </nav>
-<button type="button" id="themeToggleBtn" class="theme-btn" data-theme="auto" title="Auto theme — click to cycle Auto / Light / Dark">
-          <svg id="themeIconAuto" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path stroke-linecap="round" d="M8 21h8M12 17v4"/></svg>
-          <svg id="themeIconLight" class="hidden w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-          <svg id="themeIconDark" class="hidden w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linejoin="round" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
-        </button>
 </header>
     <aside id="sideDrawer" class="drawer" data-dock="side" hidden>
 <div class="drawer-head"><h2></h2><button type="button" class="lg-btn text-xs" data-drawer-close>Close</button></div>
@@ -2080,35 +2071,35 @@
       live-routing, briq, MUSHRA studio, ASH toolset/synthesis/worker-pool,
       ui-tabs, theme, undo-redo, preset-library, upmix71
   -->
-  <script src="js/targets-and-state.js?v=20261224-35"></script>
-  <script src="js/brir-fft-and-parsers.js?v=20261224-35"></script>
-  <script src="js/calculation-engine.js?v=20261224-35"></script>
-  <script src="js/pipeline-rendering.js?v=20261224-35"></script>
-  <script src="js/peq-workbench.js?v=20261224-35"></script>
-  <script src="js/graph-rendering.js?v=20261224-35"></script>
-  <script src="js/ui-wiring.js?v=20261224-35"></script>
-  <script src="js/main-corrections.js?v=20261224-35"></script>
-  <script src="js/graph-interaction.js?v=20261224-35"></script>
-  <script src="js/export-handlers.js?v=20261224-35"></script>
-  <script src="js/audio-engine.js?v=20261224-35"></script>
-  <script src="js/audio-controls.js?v=20261224-35"></script>
-  <script src="js/live-routing.js?v=20261224-35"></script>
-  <script src="js/briq-worklet.js?v=20261224-35"></script>
-  <script src="js/mushra-loudness-and-generation.js?v=20261224-35"></script>
-  <script src="js/mushra-audition.js?v=20261224-35"></script>
-  <script src="js/ash-catalog.js?v=20261224-35"></script>
-  <script src="js/ash-toolset.js?v=20261224-35"></script>
-  <script src="js/ash-synthesis.js?v=20261224-35"></script>
-  <script src="js/ash-shared-jobs.js?v=20261224-35"></script>
-  <script src="js/ash-worker-pool.js?v=20261224-35"></script>
-  <script src="js/ash-webgpu.js?v=20261224-35"></script>
-  <script src="js/room-drawer.js?v=20261224-35"></script>
-  <script src="js/ui-tabs.js?v=20261224-35"></script>
-  <script src="js/theme.js?v=20261224-35"></script>
-  <script src="js/undo-redo.js?v=20261224-35"></script>
-  <script src="js/preset-library.js?v=20261224-35"></script>
-  <script src="js/upmix71.js?v=20261224-35"></script>
-  <script src="js/upmix71-synth.js?v=20261224-35"></script>
+  <script src="js/targets-and-state.js?v=20261224-36"></script>
+  <script src="js/brir-fft-and-parsers.js?v=20261224-36"></script>
+  <script src="js/calculation-engine.js?v=20261224-36"></script>
+  <script src="js/pipeline-rendering.js?v=20261224-36"></script>
+  <script src="js/peq-workbench.js?v=20261224-36"></script>
+  <script src="js/graph-rendering.js?v=20261224-36"></script>
+  <script src="js/ui-wiring.js?v=20261224-36"></script>
+  <script src="js/main-corrections.js?v=20261224-36"></script>
+  <script src="js/graph-interaction.js?v=20261224-36"></script>
+  <script src="js/export-handlers.js?v=20261224-36"></script>
+  <script src="js/audio-engine.js?v=20261224-36"></script>
+  <script src="js/audio-controls.js?v=20261224-36"></script>
+  <script src="js/live-routing.js?v=20261224-36"></script>
+  <script src="js/briq-worklet.js?v=20261224-36"></script>
+  <script src="js/mushra-loudness-and-generation.js?v=20261224-36"></script>
+  <script src="js/mushra-audition.js?v=20261224-36"></script>
+  <script src="js/ash-catalog.js?v=20261224-36"></script>
+  <script src="js/ash-toolset.js?v=20261224-36"></script>
+  <script src="js/ash-synthesis.js?v=20261224-36"></script>
+  <script src="js/ash-shared-jobs.js?v=20261224-36"></script>
+  <script src="js/ash-worker-pool.js?v=20261224-36"></script>
+  <script src="js/ash-webgpu.js?v=20261224-36"></script>
+  <script src="js/room-drawer.js?v=20261224-36"></script>
+  <script src="js/ui-tabs.js?v=20261224-36"></script>
+  <script src="js/theme.js?v=20261224-36"></script>
+  <script src="js/undo-redo.js?v=20261224-36"></script>
+  <script src="js/preset-library.js?v=20261224-36"></script>
+  <script src="js/upmix71.js?v=20261224-36"></script>
+  <script src="js/upmix71-synth.js?v=20261224-36"></script>
   <script>
     // Disk app-shell cache (sw.js): repeat loads serve versioned scripts /
     // WASM from Cache Storage instead of revalidating against the CDN on
