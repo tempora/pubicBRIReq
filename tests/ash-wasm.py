@@ -87,6 +87,7 @@ async (cfg) => {
     }
     golden={frames, relDb:10*Math.log10(Math.max(se,1e-30)/Math.max(sr,1e-30)), maxAbs:md, lenMatch: frames===chs[0].length};
   }
+  if (typeof flushBrirAnalysis === 'function') flushBrirAnalysis();
   let specSum=null;
   try {
     const ll=state.brirGridSpectra && state.brirGridSpectra.LL;

@@ -81,6 +81,7 @@
     });
 
     document.getElementById("exportPngBtn").addEventListener("click", () => {
+      flushBrirAnalysis();
       const canvas = document.getElementById("frCanvas");
       canvas.toBlob((blob) => {
         if (blob) {
@@ -91,6 +92,7 @@
     });
 
     document.getElementById("exportCsvBtn").addEventListener("click", () => {
+      flushBrirAnalysis();
       if (!state.computed) return;
       const c = state.computed;
       const rows = ["Frequency_Hz,Base_L_dB,Base_R_dB,Net_DSP_L_dB,Net_DSP_R_dB,Final_L_dB,Final_R_dB,Speaker_Target_dB"];

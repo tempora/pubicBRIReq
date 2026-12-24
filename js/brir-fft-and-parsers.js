@@ -97,7 +97,27 @@
       document.getElementById("fftStatusBadge").textContent = `FFT: ${data.nFft.toLocaleString()} pts (${(fs / data.nFft).toFixed(2)} Hz/bin)`;
     }
 
+    // A generated BRIR is delivered before its curves and telemetry are
+    // computed. Until then recalculateAll() analyzes it first, and code that
+    // reads state.computed or the spectra directly calls flushBrirAnalysis().
+    let brirAnalysisPending = false;
+    function flushBrirAnalysis() {
+      if (brirAnalysisPending) recalculateAll({ skipAudio: true });
+    }
+    // Run it, then `after`, once the page is idle and no generation is running.
+    function deferBrirAnalysis(after) {
+      brirAnalysisPending = true;
+      const run = () => {
+        if (ashGenerating) { setTimeout(run, 50); return; }
+        flushBrirAnalysis();
+        after();
+      };
+      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 100 });
+      else setTimeout(run, 0);
+    }
+
     function analyzeBrirSpectraAndTelemetry(_retried) {
+      brirAnalysisPending = false;
       if (!state.brirLoaded || !state.brirRawChannels) {
         state.brirGridSpectra = null;
         state.brirTelemetry = null;

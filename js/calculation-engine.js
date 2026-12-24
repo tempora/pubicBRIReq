@@ -73,6 +73,7 @@
     }
 
     function recalculateAll(opts = null) {
+      if (brirAnalysisPending) analyzeBrirSpectraAndTelemetry();
       // Idle-cost hooks (guarded; both are defined by later scripts): bump
       // the undo version counter so the 1 s undo poll can skip stringifying
       // unchanged state, and throttled-sync the header source chips.

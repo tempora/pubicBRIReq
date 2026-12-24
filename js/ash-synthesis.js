@@ -583,7 +583,6 @@
         state.brirMaxAmpEst = peakGlobal;
         state.brirAvgMagBLf = avgMagB;
         state.brirCropSamples = cropSamples;
-        if (typeof persistGeneratedBrir === "function") persistGeneratedBrir();
         state.brirProvenance = {
           upstreamCommit: ASH_UPSTREAM_COMMIT,
           spatialRes,
@@ -608,9 +607,15 @@
         state.brirFileName = `ASH_${room.name.replace(/[^a-z0-9]+/gi, "_")}_${lName.replace(/[^a-z0-9]+/gi, "_")}.wav`;
         audioEngine.brirBufferCacheKey = "";
 
-        analyzeBrirSpectraAndTelemetry();
         syncSlotCardVisuals();
-        recalculateAll();
+        scheduleAudioDspUpdate();
+        // Curves, telemetry and the copy for the next page load follow later;
+        // `background` callers put the previous BRIR back instead.
+        if (!opts?.background) {
+          deferBrirAnalysis(() => {
+            if (state.brirRawChannels === finalChs && typeof persistGeneratedBrir === "function") persistGeneratedBrir();
+          });
+        }
 
         const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
         updateProg(100, `Complete: ${room.name} (${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz)`);

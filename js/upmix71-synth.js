@@ -189,6 +189,7 @@
         // the worker pool, whose session reset would corrupt the other.
         try { if (typeof upmix71GridBuildPromise !== "undefined" && upmix71GridBuildPromise) await upmix71GridBuildPromise; } catch (_) {}
         const capture = await synthesizeAsh4chBrir({
+          background: true,
           captureDirs: captureDirsAll,
           // Bake the ASH-studio fde FL/FR gains into the captured fronts so
           // they match the 4ch channels (upstream E-APO applies its own

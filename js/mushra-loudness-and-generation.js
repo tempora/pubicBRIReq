@@ -373,6 +373,7 @@
         }
       }
 
+      flushBrirAnalysis();
       const irStage = candidatePreset?.pipeline?.find((s) => s.name === "IR Reverb");
       if (state.brirLoaded && state.brirGridSpectra && (!irStage || isPipelineStageEffectivelyEnabled(irStage, candidatePreset))) {
         const wet = Math.max(0, Math.min(1, state.dwPercent / 100.0));
@@ -1019,7 +1020,7 @@
         }
 
         const beforeChannels = state.brirRawChannels;
-        await synthesizeAsh4chBrir();
+        await synthesizeAsh4chBrir({ background: true });
         if (state.brirLoaded && state.brirRawChannels && state.brirRawChannels !== beforeChannels) {
           result = { channels: state.brirRawChannels, fs: state.sampleRate, fileName: state.brirFileName };
         }
