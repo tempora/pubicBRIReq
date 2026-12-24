@@ -38,8 +38,8 @@
         const bOct = parseFloat(btn.dataset.oct);
         const active = Math.abs(bOct - state.smoothOctaves) < 0.005;
         btn.className = active
-          ? "smooth-pill lg-btn lg-btn-purple py-1.5"
-          : "smooth-pill lg-btn py-1.5 text-slate-200";
+          ? "smooth-pill lg-btn lg-btn-on py-1.5"
+          : "smooth-pill lg-btn py-1.5 text-ink";
       });
       recalculateAll();
     }
@@ -273,9 +273,9 @@
       document.getElementById("effeTuneWorkbenchContainer").classList.remove("hidden");
       document.getElementById("apoWorkbenchContainer").classList.add("hidden");
       document.getElementById("tabEffeTuneWorkbench").className =
-        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-white";
+        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink";
       document.getElementById("tabApoWorkbench").className =
-        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white";
+        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink-2 hover:text-ink";
       syncSegmentedThumb("workbenchTabSeg", document.getElementById("tabEffeTuneWorkbench"), "purple");
     });
 
@@ -284,9 +284,9 @@
       document.getElementById("effeTuneWorkbenchContainer").classList.add("hidden");
       document.getElementById("apoWorkbenchContainer").classList.remove("hidden");
       document.getElementById("tabApoWorkbench").className =
-        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-white";
+        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink";
       document.getElementById("tabEffeTuneWorkbench").className =
-        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white";
+        "lg-seg-btn px-3.5 py-1.5 text-xs font-semibold text-ink-2 hover:text-ink";
       syncSegmentedThumb("workbenchTabSeg", document.getElementById("tabApoWorkbench"), "amber");
     });
 

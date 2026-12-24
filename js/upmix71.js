@@ -11,7 +11,7 @@
      * gain_adjust 0.6237: front 0.62, side 0.44, rear 0.31, center 0.44;
      * sides/rears are pure difference signals; SUB row silent).
      * ============================================================================ */
-    const UPMIX71_ASSET_V = "20261224-31";
+    const UPMIX71_ASSET_V = "20261224-32";
     const UPMIX71_SPEAKERS = ["FL", "FR", "C", "LFE", "SL", "SR", "RL", "RR"];
     const UPMIX71_DEFAULTS = {
       FL:  { gainDb: 0.0, muted: false, azimuthDeg: -30, elevationDeg: 0 },
@@ -1439,12 +1439,12 @@
       const cfg = state.upmix71;
       if (!cfg.enabled) {
         setText(badge, "OFF");
-        setCls(badge, "lg-pill px-2 py-0.5 text-[10px] bg-slate-500/25 text-slate-300");
+        setCls(badge, "lg-pill px-2 py-0.5 text-[11px] bg-ink/10 text-ink-2");
         setText(body, "Enable Virtual Surround to sum its BRIR set into the graph (diffuse-field average, Ear Summation above).");
         return;
       }
       setText(badge, "ON");
-      setCls(badge, "lg-pill px-2 py-0.5 text-[10px] bg-emerald-400/20 text-emerald-200 border-emerald-300/35");
+      setCls(badge, "lg-pill px-2 py-0.5 text-[11px] bg-ink/10 text-ink border-ink/40");
       const backend = upmix71StageBackend() || "…";
       if (cfg.source === "brir" && typeof getUpmix71BrirSet === "function" && getUpmix71BrirSet()) {
         const m = cfg.brirSetMeta;
@@ -2183,13 +2183,13 @@
       const main = document.getElementById("upmix71EnableBtn");
       if (main) {
         main.textContent = label;
-        main.className = `lg-btn w-full px-3 py-2 text-xs font-semibold ${on ? "lg-btn-emerald" : "text-slate-200"}`;
+        main.className = `lg-btn w-full px-3 py-2 text-xs font-semibold ${on ? "lg-btn-on" : "text-ink"}`;
       }
       const live = document.getElementById("upmix71LiveToggleBtn");
       if (live) {
         live.textContent = label;
-        live.classList.toggle("lg-btn-emerald", on);
-        live.classList.toggle("text-slate-300", !on);
+        live.classList.toggle("lg-btn-on", on);
+        live.classList.toggle("text-ink-2", !on);
       }
     }
 
@@ -2208,12 +2208,12 @@
         const disPos = isLfe ? "disabled" : "";
         const title = isLfe ? ' title="Enhanced only: 120 Hz lowpassed bass through the center pair. In true modes, muting falls back to upstream C+SUB."' : "";
         return `
-        <tr class="border-b border-white/5" data-upmix71-row="${id}">
-          <td class="py-1 pr-2 font-mono text-slate-100">${id === "FL" ? "L" : id === "FR" ? "R" : id}</td>
-          <td class="py-1 pr-2"><button type="button" class="upmix71MuteBtn lg-btn px-2 py-0.5 text-[10px] font-mono" data-spk="${id}" aria-pressed="false" title="Mute ${id}">M</button></td>
-          <td class="py-1 pr-2"><input id="upmix71Gain_${id}" type="number" step="0.5" min="-100" max="20" class="lg-input w-full min-w-0 px-1.5 py-1 text-right font-mono text-[11px]"${title} /></td>
-          <td class="py-1 pr-2"><select id="upmix71El_${id}" class="lg-input w-full min-w-0 px-1.5 py-1 font-mono text-[11px]" ${disPos}>${elOpts.map((v) => `<option value="${v}">${v > 0 ? "+" : ""}${v}</option>`).join("")}</select></td>
-          <td class="py-1"><select id="upmix71Az_${id}" class="lg-input w-full min-w-0 px-1.5 py-1 font-mono text-[11px]" ${disPos}>${azOpts.map((v) => `<option value="${v}">${v > 0 ? "+" : ""}${v}</option>`).join("")}</select></td>
+        <tr class="border-b border-line" data-upmix71-row="${id}">
+          <td class="py-1 pr-2 tabular-nums text-ink">${id === "FL" ? "L" : id === "FR" ? "R" : id}</td>
+          <td class="py-1 pr-2"><button type="button" class="upmix71MuteBtn lg-btn px-2 py-0.5 text-[11px] tabular-nums" data-spk="${id}" aria-pressed="false" title="Mute ${id}">M</button></td>
+          <td class="py-1 pr-2"><input id="upmix71Gain_${id}" type="number" step="0.5" min="-100" max="20" class="lg-input w-full min-w-0 px-1.5 py-1 text-right tabular-nums text-[11px]"${title} /></td>
+          <td class="py-1 pr-2"><select id="upmix71El_${id}" class="lg-input w-full min-w-0 px-1.5 py-1 tabular-nums text-[11px]" ${disPos}>${elOpts.map((v) => `<option value="${v}">${v > 0 ? "+" : ""}${v}</option>`).join("")}</select></td>
+          <td class="py-1"><select id="upmix71Az_${id}" class="lg-input w-full min-w-0 px-1.5 py-1 tabular-nums text-[11px]" ${disPos}>${azOpts.map((v) => `<option value="${v}">${v > 0 ? "+" : ""}${v}</option>`).join("")}</select></td>
         </tr>`;
       };
       // Symmetric split: left/center speakers left of the diagram, right beside it.
@@ -2227,8 +2227,8 @@
       const cfg = state.upmix71;
       const cx = 110, cy = 110, r = 80;
       let svg = `<svg width="340" height="340" viewBox="0 0 220 220" style="width:100%;max-width:340px;height:auto">`;
-      svg += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#475569" stroke-width="1.5"/>`;
-      svg += `<ellipse cx="${cx}" cy="${cy}" rx="13" ry="17" fill="#94a3b8"/>`;
+      svg += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.5"/>`;
+      svg += `<ellipse cx="${cx}" cy="${cy}" rx="13" ry="17" fill="currentColor" fill-opacity="0.4"/>`;
       for (const id of UPMIX71_SPEAKERS) {
         const ch = cfg.channels[id];
         const az = (Number(ch.azimuthDeg) || 0) * Math.PI / 180;
@@ -2237,7 +2237,7 @@
         const label = id === "FL" ? "L" : id === "FR" ? "R" : id;
         const lfeActive = cfg.profile !== "exact" && ["upmix71", "upmix51", "true51", "true71"].includes(upmix71ModeOf(cfg));
         const muted = ch.muted || (id === "LFE" && !lfeActive) || (cfg.layout === "5.1" && (id === "RL" || id === "RR"));
-        svg += `<g opacity="${muted ? 0.35 : 1}"><rect x="${(x - 14).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="28" height="20" rx="4" fill="#1e293b" stroke="#64748b"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="#e2e8f0" font-family="monospace">${label}</text></g>`;
+        svg += `<g opacity="${muted ? 0.35 : 1}"><rect x="${(x - 14).toFixed(1)}" y="${(y - 10).toFixed(1)}" width="28" height="20" fill="rgb(var(--c-panel))" stroke="currentColor" stroke-opacity="0.5"/><text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="currentColor" font-family="monospace">${label}</text></g>`;
       }
       svg += `</svg>`;
       host.innerHTML = svg;
@@ -2316,7 +2316,7 @@
         const btn = document.querySelector(`.upmix71MuteBtn[data-spk="${id}"]`);
         if (btn) {
           btn.setAttribute("aria-pressed", ch.muted ? "true" : "false");
-          btn.classList.toggle("lg-btn-rose", !!ch.muted);
+          btn.classList.toggle("lg-btn-accent", !!ch.muted);
         }
       }
       // LFE controls: enabled only in Enhanced + eligible modes.
@@ -2455,12 +2455,6 @@
     function upmix71InitPanel() {
       const panel = document.getElementById("upmix71Panel");
       if (!panel) return;
-      // Own full-width card in the analyze grid, right after the Advanced
-      // Settings host (fills the horizontal row below graph+aside).
-      const advHost = document.getElementById("ashAdvancedHost");
-      const aside = document.getElementById("analyzeAside");
-      if (advHost) advHost.after(panel);
-      else if (aside && panel.parentElement !== aside) aside.appendChild(panel);
       upmix71BuildChannelRows();
       const onPanelEdit = (e) => {
         // Native <select> fires `input` before `change`; syncing from state
@@ -2514,7 +2508,7 @@
         if (!ch) return;
         ch.muted = !ch.muted;
         btn.setAttribute("aria-pressed", ch.muted ? "true" : "false");
-        btn.classList.toggle("lg-btn-rose", ch.muted);
+        btn.classList.toggle("lg-btn-accent", ch.muted);
         upmix71ApplyParamsLive();
         upmix71RefreshPeaksAndMs();
         upmix71BuildDiagram();

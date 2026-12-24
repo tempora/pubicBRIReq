@@ -42,8 +42,8 @@
 
       const refBtn = document.getElementById("mushraListenRefBtn");
       refBtn.className = mushraState.auditionKey === "REF"
-        ? "lg-btn lg-btn-sky px-3.5 py-2 text-xs font-semibold ring-2 ring-sky-300/60"
-        : "lg-btn px-3.5 py-2 text-xs font-semibold text-sky-200";
+        ? "lg-btn lg-btn-on px-3.5 py-2 text-xs font-semibold"
+        : "lg-btn px-3.5 py-2 text-xs font-semibold text-ink";
 
       grid.innerHTML = mushraState.stimuli.map((s) => {
         const isPlayingThis = mushraState.auditionKey === s.key;
@@ -51,27 +51,27 @@
         const titleText = mushraState.revealed ? s.name : `Blind Stimulus ${s.key}`;
 
         return `
-          <div class="lg-subcard p-3.5 space-y-2.5 transition ${isPlayingThis ? "border-sky-300/65 shadow-[0_0_24px_-6px_rgba(56,189,248,0.45)]" : ""}">
+          <div class="lg-subcard p-3.5 space-y-2.5 transition ${isPlayingThis ? "border-ink/40" : ""}">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
-                  <span class="lg-pill px-2.5 py-0.5 text-xs font-mono font-bold ${isPlayingThis ? "bg-sky-400/30 text-sky-100 border-sky-300/60" : "bg-purple-400/20 text-purple-200 border-purple-300/35"}">${s.key}</span>
-                  <span class="text-xs font-semibold text-white truncate">${titleText}</span>
+                  <span class="lg-pill px-2.5 py-0.5 text-xs tabular-nums font-bold ${isPlayingThis ? "bg-ink/10 text-ink border-ink/40" : "bg-ink/10 text-ink border-ink/40"}">${s.key}</span>
+                  <span class="text-xs font-semibold text-ink truncate">${titleText}</span>
                 </div>
-                ${mushraState.revealed ? `<p class="text-[10.5px] text-slate-300/80 mt-1 leading-snug">${s.description}</p>` : ""}
+                ${mushraState.revealed ? `<p class="text-[10.5px] text-ink-2 mt-1 leading-snug">${s.description}</p>` : ""}
               </div>
-              <button type="button" onclick="window.setMushraAudition('${s.key}')" class="lg-btn ${isPlayingThis ? "lg-btn-sky" : ""} px-2.5 py-1 text-xs font-semibold shrink-0" title="${isPlayingThis ? "Playing — click again to play Reference (REF)" : `Listen to Stimulus ${s.key}`}">
+              <button type="button" onclick="window.setMushraAudition('${s.key}')" class="lg-btn ${isPlayingThis ? "lg-btn-on" : ""} px-2.5 py-1 text-xs font-semibold shrink-0" title="${isPlayingThis ? "Playing — click again to play Reference (REF)" : `Listen to Stimulus ${s.key}`}">
                 ${isPlayingThis ? "Playing" : "Listen"}
               </button>
             </div>
 
             <div>
               <div class="flex items-center justify-between text-[11px] mb-0.5">
-                <span class="text-slate-300/80">Rating</span>
-                <span data-mushra-score-label="${s.key}" class="text-xs font-mono tabular-nums font-semibold ${band.cls}">${s.score} / 100 (${band.label})</span>
+                <span class="text-ink-2">Rating</span>
+                <span data-mushra-score-label="${s.key}" class="text-xs tabular-nums font-semibold ${band.cls}">${s.score} / 100 (${band.label})</span>
               </div>
               <input type="range" min="0" max="100" step="1" value="${s.score}" aria-label="Rating for stimulus ${s.key}" style="--mushra-fill:${s.score}%" oninput="window.updateMushraRating('${s.key}', parseInt(this.value, 10), this)" onchange="window.commitMushraRating('${s.key}')" class="lg-range mushra-range w-full" />
-              <div class="flex items-center justify-between text-[10px] leading-none text-slate-400/70 -mt-1 px-0.5" aria-hidden="true"><span>0</span><span>100</span></div>
+              <div class="flex items-center justify-between text-[11px] leading-none text-mute -mt-1 px-0.5" aria-hidden="true"><span>0</span><span>100</span></div>
             </div>
           </div>
         `;
@@ -93,7 +93,7 @@
       if (label) {
         const band = getMushraScoreBandLabel(value);
         label.textContent = `${value} / 100 (${band.label})`;
-        label.classList.remove("text-emerald-300", "text-sky-300", "text-amber-300", "text-orange-300", "text-rose-300");
+        label.classList.remove("text-ink-2", "text-ink-2", "text-warn", "text-chr", "text-accent");
         label.classList.add(...band.cls.split(" "));
       }
     };
@@ -140,29 +140,29 @@
       panel.classList.remove("hidden");
       panel.innerHTML = `
         <div class="flex justify-end">
-          <button type="button" onclick="window.exportMushraResults()" class="lg-btn px-3 py-1.5 text-xs font-semibold text-sky-200" title="Download mode, constants, identities, scores and LUFS as JSON">Export Results JSON</button>
+          <button type="button" onclick="window.exportMushraResults()" class="lg-btn px-3 py-1.5 text-xs font-semibold text-ink" title="Download mode, constants, identities, scores and LUFS as JSON">Export Results JSON</button>
         </div>
-        <div class="lg-subcard p-4 border-emerald-300/40 bg-emerald-500/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div class="lg-subcard p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
-            <div class="text-[11px] font-mono uppercase tracking-wider text-emerald-200">Highest Rated (${winner.key})</div>
-            <div class="text-sm sm:text-base font-semibold text-white mt-0.5">${winner.name} — ${winner.score} / 100</div>
+            <div class="text-[11px] tabular-nums text-ink">Highest Rated (${winner.key})</div>
+            <div class="text-sm sm:text-base font-semibold text-ink mt-0.5">${winner.name} — ${winner.score} / 100</div>
           </div>
-          <button type="button" onclick="window.applyMushraWinner('${winner.key}')" class="lg-btn lg-btn-emerald px-3.5 py-2 text-xs font-semibold shrink-0">
+          <button type="button" onclick="window.applyMushraWinner('${winner.key}')" class="lg-btn lg-btn-on px-3.5 py-2 text-xs font-semibold shrink-0">
             ${mushraState.mode === "factorial" ? "Load Highest Rated (Preset + BRIR)" : mushraState.mode === "brir" ? "Load Highest Rated BRIR" : "Apply Highest Rated"}
           </button>
         </div>
 
         <div class="lg-subcard p-3.5 space-y-1.5">
-          <div class="font-semibold text-sky-200">MUSHRA Calibration &amp; Anchor Check</div>
-          <ul class="list-disc pl-4 space-y-1 text-slate-200/90">
+          <div class="font-semibold text-ink">MUSHRA Calibration &amp; Anchor Check</div>
+          <ul class="list-disc pl-4 space-y-1 text-ink">
             ${sanityNotes.map((line) => `<li>${line}</li>`).join("")}
           </ul>
         </div>
 
-        <div class="lg-subcard overflow-x-auto rounded-2xl">
-          <table class="w-full text-left border-collapse text-xs font-mono tabular-nums">
+        <div class="lg-subcard overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs tabular-nums">
             <thead>
-              <tr class="bg-white/[0.04] text-slate-200 border-b border-white/10">
+              <tr class="bg-ink/[0.04] text-ink border-b border-line">
                 <th class="py-2.5 px-3">Rank</th>
                 <th class="py-2.5 px-3">Slot</th>
                 <th class="py-2.5 px-3">${mushraState.mode === "factorial" ? "Preset × Room × Listener" : mushraState.mode === "brir" ? "Room × Listener" : "Configuration"}</th>
@@ -171,16 +171,16 @@
                 <th class="py-2.5 px-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-white/[0.06]">
+            <tbody class="divide-y divide-line">
               ${ranked.map((s, idx) => `
-                <tr class="hover:bg-white/[0.05]">
-                  <td class="py-2 px-3 font-bold text-white">#${idx + 1}</td>
-                  <td class="py-2 px-3"><span class="lg-pill px-2 py-0.5 bg-purple-400/20 text-purple-200">${s.key}</span></td>
-                  <td class="py-2 px-3 font-sans font-medium text-white">${s.name}${mushraState.mode !== "eq" ? `<div class="text-[10px] font-normal text-slate-400">${s.description || ""}</div>` : ""}</td>
+                <tr class="hover:bg-ink/[0.05]">
+                  <td class="py-2 px-3 font-bold text-ink">#${idx + 1}</td>
+                  <td class="py-2 px-3"><span class="lg-pill px-2 py-0.5 bg-ink/10 text-ink">${s.key}</span></td>
+                  <td class="py-2 px-3 font-medium text-ink">${s.name}${mushraState.mode !== "eq" ? `<div class="text-[11px] font-normal text-mute">${s.description || ""}</div>` : ""}</td>
                   <td class="py-2 px-3 font-bold ${getMushraScoreBandLabel(s.score).cls}">${s.score}</td>
-                  <td class="py-2 px-3 text-sky-200">${isFinite(s.lufsBeforeMatch) && s.lufsBeforeMatch !== null ? `${s.lufsBeforeMatch.toFixed(1)} → ${(s.lufsAfterMatch ?? s.lufsBeforeMatch).toFixed(1)} (${s.lufsMatchGainDb >= 0 ? "+" : ""}${s.lufsMatchGainDb.toFixed(2)} dB)` : "Pending"}</td>
+                  <td class="py-2 px-3 text-ink">${isFinite(s.lufsBeforeMatch) && s.lufsBeforeMatch !== null ? `${s.lufsBeforeMatch.toFixed(1)} → ${(s.lufsAfterMatch ?? s.lufsBeforeMatch).toFixed(1)} (${s.lufsMatchGainDb >= 0 ? "+" : ""}${s.lufsMatchGainDb.toFixed(2)} dB)` : "Pending"}</td>
                   <td class="py-2 px-3 text-right">
-                    <button type="button" onclick="window.applyMushraWinner('${s.key}')" class="lg-btn px-2.5 py-1 text-[11px] font-sans font-semibold text-emerald-200">${mushraState.mode === "factorial" ? "Load Both" : mushraState.mode === "brir" ? "Load BRIR" : "Load"}</button>
+                    <button type="button" onclick="window.applyMushraWinner('${s.key}')" class="lg-btn px-2.5 py-1 text-[11px] font-semibold text-ink">${mushraState.mode === "factorial" ? "Load Both" : mushraState.mode === "brir" ? "Load BRIR" : "Load"}</button>
                   </td>
                 </tr>
               `).join("")}
@@ -358,12 +358,12 @@
       const eqBtn = document.getElementById("mushraModeEqBtn");
       const brirBtn = document.getElementById("mushraModeBrirBtn");
       const factBtn = document.getElementById("mushraModeFactBtn");
-      eqBtn?.classList.toggle("lg-btn-sky", next === "eq");
-      eqBtn?.classList.toggle("text-sky-200", next !== "eq");
-      brirBtn?.classList.toggle("lg-btn-sky", next === "brir");
-      brirBtn?.classList.toggle("text-sky-200", next !== "brir");
-      factBtn?.classList.toggle("lg-btn-sky", next === "factorial");
-      factBtn?.classList.toggle("text-sky-200", next !== "factorial");
+      eqBtn?.classList.toggle("lg-btn-on", next === "eq");
+      eqBtn?.classList.toggle("text-ink", next !== "eq");
+      brirBtn?.classList.toggle("lg-btn-on", next === "brir");
+      brirBtn?.classList.toggle("text-ink", next !== "brir");
+      factBtn?.classList.toggle("lg-btn-on", next === "factorial");
+      factBtn?.classList.toggle("text-ink", next !== "factorial");
       document.getElementById("mushraBrirConfig")?.classList.toggle("hidden", next === "eq");
       document.getElementById("mushraFactConfig")?.classList.toggle("hidden", next !== "factorial");
       document.getElementById("mushraGenerateBtn")?.classList.toggle("hidden", next !== "eq");

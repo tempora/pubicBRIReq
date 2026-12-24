@@ -74,7 +74,7 @@ Everything on one graph: compensated headphone response, EffeTune preset / Equal
 
 - **Speaker targets** — Olive et al. (default), Olive trained/untrained, Floyd Toole, Harman, Toole Fig. 13(a), Raw flat, −1 dB/oct tilt — drawn dashed with a shaded **±2.5 dB bounds band**
 - **Draw your EQ** right on the canvas (drag · right-click dot = filter type · wheel = Q · right-drag = pan), or let **Auto EQ** steer broad tonal balance into the bounds while preserving narrow detail
-- **15-band PEQ workbench** + pipeline utilities (Volume, Tilt, Crossfeed, Stereo Blend, Balance), SUM Config for BRIR channel summing
+- **15-band PEQ workbench** + pipeline utilities (Volume, Tilt, Crossfeed, Stereo Blend, Balance), Summing for BRIR channels
 - Four independent slots: compensated headphone FR · `.effetune_preset` · 4ch BRIR `.wav` · Equalizer APO `.txt`
 - **briq Rust/WASM worklet engine** (`native/briq`, published to `vendor/briq/`) does realtime playback and MUSHRA renders; the core is golden-verified against the previous EffeTune reference engine at ≤ −127 dB, and load/conversion failures surface explicitly instead of silently falling back
 - Export: EffeTune preset, APO `.txt`, synthesized 4ch IR WAV, graph PNG, CSV
@@ -89,7 +89,7 @@ Synthesize your own 4ch BRIR in the browser, following upstream ASH-Toolset's `g
 
 - **199 acoustic spaces** + dummy heads / human HRTF listeners from the ASH catalog — or your own `.sofa` / custom room
 - Per-speaker azimuth/elevation/gain, direct-sound gain, room target, driver-to-ear interaction, LF extension
-- **Generate IR** loads the result straight into the analyzer; **Export IR** writes 4ch WAV (24-bit / 32-bit float, up to 192 kHz)
+- **Generate BRIR** loads the result straight into the analyzer; **Export: BRIR** writes 4ch WAV (24-bit / 32-bit float, up to 192 kHz)
 - Verified against upstream fixtures in `golden/` (≤1 PCM24 LSB across spaces, resolutions and export rates)
 
 ## MUSHRA studio
@@ -106,7 +106,7 @@ ITU-R BS.1534-style blind testing, rendered and loudness-matched (BS.1770) in-pa
 
 - Three test modes: **EQ variations**, **Room/Listener variations**, and the full **EQ × Room/Listener** factorial
 - Hidden reference + ITU anchor in every deck; stimuli are shuffled, loudness-matched, rating-only (0–100)
-- **Reveal & Analyze** ranks your scores, sanity-checks anchor/reference, and applies the winner to the analyzer in one click; export results as JSON
+- **Reveal** ranks your scores, sanity-checks anchor/reference, and applies the winner to the analyzer in one click; export results as JSON
 
 ## Live audio routing
 
@@ -163,7 +163,7 @@ golden/             Upstream ASH golden BRIRs + expectations (see golden/README.
 
 ASH details worth knowing: datasets are fetched from the pinned upstream commit
 `8e36665…` (ASH-Toolset v4.2.2) and cached in IndexedDB; most hosted SOFAs need a
-CORS proxy (Advanced Settings) or a local `.sofa` upload, and generation fails
+CORS proxy (under Advanced) or a local `.sofa` upload, and generation fails
 closed with an explicit message if data can't be fetched. Defaults follow
 upstream (direct gain +3.0 dB, ±30° ITU stereo) with local preferences for export
 rate (48 kHz), room target (Flat) and spatial resolution (High). One documented

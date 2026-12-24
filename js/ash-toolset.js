@@ -1150,7 +1150,7 @@
       }
 
       pill.textContent = "SOFA Fetch Failed";
-      metaBox.textContent = `Could not fetch ${listener.name} (${lastErr?.message || "CORS/network"}). Generation is blocked — set a CORS proxy in Advanced Settings or upload the .sofa locally.`;
+      metaBox.textContent = `Could not fetch ${listener.name} (${lastErr?.message || "CORS/network"}). Generation is blocked — set a CORS proxy under Advanced or upload the .sofa locally.`;
       ashState.loadedListenerSofa = null;
     }
 

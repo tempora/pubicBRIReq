@@ -1,12 +1,26 @@
-/** Static Tailwind build (replaces the Play CDN runtime).
- * Content scans the HTML and every JS file: JS assigns many class strings
- * at runtime (className = "..."), so generated utility coverage must come
- * from source text, not just initial DOM. Rebuild via css/build.sh whenever
- * class strings change; tests/perf-idle.py + the DOM class audit in the
- * 2026-12-24 round-2 notes guard against missing utilities. */
+/** Static Tailwind build; run css/build.sh after changing class strings.
+ * Colours are the --c-* variables in index.html, so utilities follow the
+ * theme. chl/chr are the left and right channel. */
+const v = (name) => `rgb(var(--c-${name}) / <alpha-value>)`;
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   content: ["./index.html", "./js/*.js"],
-  theme: {},
+  theme: {
+    colors: {
+      transparent: "transparent",
+      current: "currentColor",
+      ink: v("ink"),
+      "ink-2": v("ink-2"),
+      mute: v("mute"),
+      panel: v("panel"),
+      accent: v("accent"),
+      warn: v("warn"),
+      chl: v("chl"),
+      chr: v("chr"),
+      line: "var(--line)",
+    },
+    borderRadius: { none: "0", DEFAULT: "0" },
+    fontFamily: { mono: "var(--mono)" },
+  },
   plugins: [],
 };

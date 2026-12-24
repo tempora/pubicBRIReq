@@ -4,19 +4,19 @@
      * ============================================================================
      */
     function preserveScrollDuringStructuralRender(renderFn) {
-      const winX = window.scrollX;
-      const winY = window.scrollY;
       const container = document.getElementById("effeTuneWorkbenchContainer");
+      const scroller = container && container.closest(".drawer-body");
+      const prevTop = scroller ? scroller.scrollTop : 0;
       const prevMinHeight = container ? container.style.minHeight : "";
       if (container) {
         container.style.minHeight = `${container.offsetHeight}px`;
       }
       renderFn();
-      window.scrollTo(winX, winY);
+      if (scroller) scroller.scrollTop = prevTop;
       if (container) {
         requestAnimationFrame(() => {
           container.style.minHeight = prevMinHeight;
-          window.scrollTo(winX, winY);
+          if (scroller) scroller.scrollTop = prevTop;
         });
       }
     }
@@ -24,12 +24,12 @@
     function getChannelBadgeHtml(ch) {
       const c = ch === "L" || ch === "R" ? ch : "BOTH";
       if (c === "L") {
-        return `<span class="lg-pill px-2.5 py-0.5 text-[10px] font-mono font-bold bg-cyan-400/20 text-cyan-200 border-cyan-300/40">LEFT ONLY (L)</span>`;
+        return `<span class="lg-pill px-2.5 py-0.5 text-[11px] tabular-nums font-bold bg-chl/20 text-chl border-chl/40">LEFT ONLY (L)</span>`;
       }
       if (c === "R") {
-        return `<span class="lg-pill px-2.5 py-0.5 text-[10px] font-mono font-bold bg-orange-400/20 text-orange-200 border-orange-300/40">RIGHT ONLY (R)</span>`;
+        return `<span class="lg-pill px-2.5 py-0.5 text-[11px] tabular-nums font-bold bg-chr/20 text-chr border-chr/40">RIGHT ONLY (R)</span>`;
       }
-      return `<span class="lg-pill px-2.5 py-0.5 text-[10px] font-mono font-bold bg-emerald-400/[0.18] text-emerald-200 border-emerald-300/35">STEREO (L+R)</span>`;
+      return `<span class="lg-pill px-2.5 py-0.5 text-[11px] tabular-nums font-bold bg-ink/10 text-ink border-ink/40">STEREO (L+R)</span>`;
     }
 
     function renderPeqWorkbench() {
@@ -38,9 +38,9 @@
 
       if (!state.preset || !Array.isArray(state.preset.pipeline)) {
         effeContainer.innerHTML = `
-          <div class="lg-subcard p-8 text-center space-y-2 border-dashed border-white/15">
-            <p class="text-sm font-semibold text-white">No preset loaded</p>
-            <p class="text-xs text-slate-300/80">Upload a <code class="text-purple-200">.effetune_preset</code> above, or add a 15-band PEQ to start.</p>
+          <div class="lg-subcard p-8 text-center space-y-2 border-dashed border-line">
+            <p class="text-sm font-semibold text-ink">No preset loaded</p>
+            <p class="text-xs text-ink-2">Upload a <code class="text-ink">.effetune_preset</code> above, or add a 15-band PEQ to start.</p>
           </div>
         `;
       } else {
@@ -69,8 +69,8 @@
 
         if (groups.length === 0) {
           effeContainer.innerHTML = `
-            <div class="lg-subcard p-6 text-center text-xs text-slate-300/80 border-dashed border-white/15">
-              Loaded preset has no <code class="text-purple-200">15Band PEQ</code> blocks. Click <strong class="text-purple-200">+ Add 15-Band PEQ</strong> to insert one.
+            <div class="lg-subcard p-6 text-center text-xs text-ink-2 border-dashed border-line">
+              Loaded preset has no <code class="text-ink">15Band PEQ</code> blocks. Click <strong class="text-ink">+ Add 15-Band PEQ</strong> to insert one.
             </div>
           `;
         } else {
@@ -79,15 +79,15 @@
               const secHeaderHtml =
                 grp.sectionIdx >= 0
                   ? `
-                <div class="lg-trough flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
+                <div class="lg-trough flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
                   <div class="flex items-center gap-2.5">
-                    <input type="checkbox" ${grp.enabled ? "checked" : ""} onchange="window.toggleSectionEnabled(${grp.sectionIdx}, this.checked)" class="w-4 h-4 rounded accent-purple-400 cursor-pointer" title="Enable/Bypass entire Section" />
-                    <span class="lg-pill text-[10px] font-mono uppercase tracking-wider px-2.5 py-0.5 bg-purple-400/20 text-purple-200 border-purple-300/40">Section</span>
-                    <input type="text" value="${String(grp.title).replace(/"/g, "&quot;")}" onchange="window.renameSection(${grp.sectionIdx}, this.value)" class="lg-input px-3 py-1 text-xs font-semibold text-white" />
+                    <input type="checkbox" ${grp.enabled ? "checked" : ""} onchange="window.toggleSectionEnabled(${grp.sectionIdx}, this.checked)" class="w-4 h-4 rounded accent-accent cursor-pointer" title="Enable/Bypass entire Section" />
+                    <span class="lg-pill text-[11px] tabular-nums px-2.5 py-0.5 bg-ink/10 text-ink border-ink/40">Section</span>
+                    <input type="text" value="${String(grp.title).replace(/"/g, "&quot;")}" onchange="window.renameSection(${grp.sectionIdx}, this.value)" class="lg-input px-3 py-1 text-xs font-semibold text-ink" />
                   </div>
                   <div class="flex items-center gap-2.5 text-xs">
-                    <span class="font-mono text-[11px] text-slate-300/80">${grp.peqBlocks.length} PEQ Effect${grp.peqBlocks.length === 1 ? "" : "s"}</span>
-                    <button type="button" onclick="window.removePipelineStage(${grp.sectionIdx})" class="lg-btn lg-btn-rose px-3 py-1 text-[11px]">Delete Section</button>
+                    <span class="tabular-nums text-[11px] text-ink-2">${grp.peqBlocks.length} PEQ Effect${grp.peqBlocks.length === 1 ? "" : "s"}</span>
+                    <button type="button" onclick="window.removePipelineStage(${grp.sectionIdx})" class="lg-btn px-3 py-1 text-[11px]">Delete Section</button>
                   </div>
                 </div>
               `
@@ -109,13 +109,13 @@
                     const isNoGain = NON_GAIN_FILTER_TYPES.has(type);
 
                     return `
-                      <tr id="peq-row-${idx}-${b}" class="${enabled ? "bg-white/[0.03]" : "bg-transparent opacity-50"} hover:bg-white/[0.07] transition">
-                        <td class="py-1.5 px-3 font-mono tabular-nums text-[11px] text-slate-300/75">#${String(b + 1).padStart(2, "0")}</td>
+                      <tr id="peq-row-${idx}-${b}" class="${enabled ? "bg-ink/[0.03]" : "bg-transparent opacity-50"} hover:bg-ink/[0.07] transition">
+                        <td class="py-1.5 px-3 tabular-nums text-[11px] text-ink-2">#${String(b + 1).padStart(2, "0")}</td>
                         <td class="py-1.5 px-2">
-                          <input id="peq-en-${idx}-${b}" type="checkbox" ${enabled ? "checked" : ""} onchange="window.updatePeqBand(${idx}, ${b}, 'e', this.checked)" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" />
+                          <input id="peq-en-${idx}-${b}" type="checkbox" ${enabled ? "checked" : ""} onchange="window.updatePeqBand(${idx}, ${b}, 'e', this.checked)" class="w-3.5 h-3.5 rounded accent-accent cursor-pointer" />
                         </td>
                         <td class="py-1.5 px-2">
-                          <select id="peq-type-${idx}-${b}" onchange="window.updatePeqBand(${idx}, ${b}, 't', this.value)" class="lg-input px-2 py-1 text-[11px] font-mono">
+                          <select id="peq-type-${idx}-${b}" onchange="window.updatePeqBand(${idx}, ${b}, 't', this.value)" class="lg-input px-2 py-1 text-[11px] tabular-nums">
                             <option value="pk" ${type === "pk" ? "selected" : ""}>PK (Bell)</option>
                             <option value="ls" ${type === "ls" ? "selected" : ""}>LS (LowShelf)</option>
                             <option value="hs" ${type === "hs" ? "selected" : ""}>HS (HighShelf)</option>
@@ -128,22 +128,22 @@
                         </td>
                         <td class="py-1.5 px-2">
                           <div class="flex items-center gap-1.5">
-                            <input id="peq-freq-${idx}-${b}" type="number" min="1" max="24000" step="1" value="${Number(f).toFixed(f % 1 === 0 ? 0 : 1)}" onchange="window.updatePeqBand(${idx}, ${b}, 'f', parseFloat(this.value))" class="lg-input w-20 px-2 py-1 text-xs font-mono tabular-nums" />
-                            <span class="text-[10px] text-slate-400">Hz</span>
+                            <input id="peq-freq-${idx}-${b}" type="number" min="1" max="24000" step="1" value="${Number(f).toFixed(f % 1 === 0 ? 0 : 1)}" onchange="window.updatePeqBand(${idx}, ${b}, 'f', parseFloat(this.value))" class="lg-input w-20 px-2 py-1 text-xs tabular-nums" />
+                            <span class="text-[11px] text-mute">Hz</span>
                           </div>
                         </td>
                         <td class="py-1.5 px-2">
                           <div class="flex items-center gap-1.5">
-                            <button type="button" onclick="window.stepPeqGain(${idx}, ${b}, -0.5)" ${isNoGain ? "disabled" : ""} class="lg-btn px-2 py-0.5 disabled:opacity-30 text-slate-100 font-mono text-xs">−</button>
-                            <input id="peq-gain-${idx}-${b}" type="number" min="-36" max="36" step="0.1" value="${Number(g).toFixed(2)}" ${isNoGain ? "disabled" : ""} onchange="window.updatePeqBand(${idx}, ${b}, 'g', parseFloat(this.value))" class="lg-input w-18 disabled:opacity-40 px-2 py-1 text-xs font-mono tabular-nums" />
-                            <button type="button" onclick="window.stepPeqGain(${idx}, ${b}, 0.5)" ${isNoGain ? "disabled" : ""} class="lg-btn px-2 py-0.5 disabled:opacity-30 text-slate-100 font-mono text-xs">+</button>
+                            <button type="button" onclick="window.stepPeqGain(${idx}, ${b}, -0.5)" ${isNoGain ? "disabled" : ""} class="lg-btn px-2 py-0.5 disabled:opacity-30 text-ink tabular-nums text-xs">−</button>
+                            <input id="peq-gain-${idx}-${b}" type="number" min="-36" max="36" step="0.1" value="${Number(g).toFixed(2)}" ${isNoGain ? "disabled" : ""} onchange="window.updatePeqBand(${idx}, ${b}, 'g', parseFloat(this.value))" class="lg-input w-18 disabled:opacity-40 px-2 py-1 text-xs tabular-nums" />
+                            <button type="button" onclick="window.stepPeqGain(${idx}, ${b}, 0.5)" ${isNoGain ? "disabled" : ""} class="lg-btn px-2 py-0.5 disabled:opacity-30 text-ink tabular-nums text-xs">+</button>
                           </div>
                         </td>
                         <td class="py-1.5 px-2">
-                          <input id="peq-q-${idx}-${b}" type="number" min="0.05" max="40" step="0.05" value="${Number(q).toFixed(3)}" onchange="window.updatePeqBand(${idx}, ${b}, 'q', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 text-xs font-mono tabular-nums" />
+                          <input id="peq-q-${idx}-${b}" type="number" min="0.05" max="40" step="0.05" value="${Number(q).toFixed(3)}" onchange="window.updatePeqBand(${idx}, ${b}, 'q', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 text-xs tabular-nums" />
                         </td>
                         <td class="py-1.5 px-3 text-right">
-                          <button type="button" onclick="window.resetPeqBand(${idx}, ${b})" class="lg-btn px-2.5 py-0.5 text-[11px] font-mono text-slate-200" title="Reset band to original/0 dB">Reset</button>
+                          <button type="button" onclick="window.resetPeqBand(${idx}, ${b})" class="lg-btn px-2.5 py-0.5 text-[11px] tabular-nums text-ink" title="Reset band to original/0 dB">Reset</button>
                         </td>
                       </tr>
                     `;
@@ -151,29 +151,29 @@
 
                   return `
                     <div class="lg-subcard overflow-hidden">
-                      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-white/[0.04] border-b border-white/10">
+                      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-ink/[0.04] border-b border-line">
                         <div class="flex flex-wrap items-center gap-2.5">
-                          <input type="checkbox" ${stage.enabled ? "checked" : ""} onchange="window.togglePipelineStage(${idx}, this.checked)" class="w-4 h-4 rounded accent-purple-400 cursor-pointer" />
-                          <span class="text-xs font-semibold text-white">15Band PEQ #${idx + 1}</span>
+                          <input type="checkbox" ${stage.enabled ? "checked" : ""} onchange="window.togglePipelineStage(${idx}, this.checked)" class="w-4 h-4 rounded accent-accent cursor-pointer" />
+                          <span class="text-xs font-semibold text-ink">15Band PEQ #${idx + 1}</span>
                           ${getChannelBadgeHtml(ch)}
-                          <span id="peq-active-count-${idx}" class="lg-pill px-2.5 py-0.5 text-[11px] font-mono text-purple-200">
+                          <span id="peq-active-count-${idx}" class="lg-pill px-2.5 py-0.5 text-[11px] tabular-nums text-ink">
                             ${activeCount} / 15 Filters Active
                           </span>
                         </div>
                         <div class="flex items-center gap-2 text-xs">
-                          <label class="text-[11px] text-slate-300/75">Channel:</label>
-                          <select onchange="window.changePeqChannel(${idx}, this.value)" class="lg-input px-2.5 py-1 text-xs font-mono">
+                          <label class="text-[11px] text-ink-2">Channel:</label>
+                          <select onchange="window.changePeqChannel(${idx}, this.value)" class="lg-input px-2.5 py-1 text-xs tabular-nums">
                             <option value="BOTH" ${ch === "BOTH" ? "selected" : ""}>Stereo (L+R)</option>
                             <option value="L" ${ch === "L" ? "selected" : ""}>Left Only (L)</option>
                             <option value="R" ${ch === "R" ? "selected" : ""}>Right Only (R)</option>
                           </select>
-                          <button type="button" onclick="window.removePipelineStage(${idx})" class="lg-btn lg-btn-rose px-3 py-1 text-[11px]">Remove</button>
+                          <button type="button" onclick="window.removePipelineStage(${idx})" class="lg-btn px-3 py-1 text-[11px]">Remove</button>
                         </div>
                       </div>
                       <div class="overflow-x-auto">
                         <table class="w-full text-left border-collapse text-xs">
                           <thead>
-                            <tr class="bg-black/20 text-slate-300/80 border-b border-white/10 text-[11px] font-mono">
+                            <tr class="bg-ink/5 text-ink-2 border-b border-line text-[11px] tabular-nums">
                               <th class="py-2.5 px-3">Band</th>
                               <th class="py-2.5 px-2">On</th>
                               <th class="py-2.5 px-2">Filter Type</th>
@@ -183,7 +183,7 @@
                               <th class="py-2.5 px-3 text-right">Action</th>
                             </tr>
                           </thead>
-                          <tbody class="divide-y divide-white/[0.06]">${rowsHtml}</tbody>
+                          <tbody class="divide-y divide-line">${rowsHtml}</tbody>
                         </table>
                       </div>
                     </div>
@@ -199,29 +199,29 @@
 
       const apo = state.apoOverlay;
       apoContainer.innerHTML = `
-        <div class="lg-trough flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5">
+        <div class="lg-trough flex flex-wrap items-center justify-between gap-3 p-3.5">
           <div class="flex flex-wrap items-center gap-3.5">
-            <label class="inline-flex items-center gap-2 text-xs font-semibold text-white cursor-pointer">
-              <input type="checkbox" ${apo.enabled ? "checked" : ""} onchange="window.toggleApoEnabled(this.checked)" class="w-4 h-4 rounded accent-amber-400 cursor-pointer" />
+            <label class="inline-flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input type="checkbox" ${apo.enabled ? "checked" : ""} onchange="window.toggleApoEnabled(this.checked)" class="w-4 h-4 rounded accent-accent cursor-pointer" />
               <span>Enable Equalizer APO Overlay</span>
             </label>
-            <div class="flex items-center gap-1.5 text-xs font-mono">
-              <span class="text-slate-300/80">Preamp:</span>
-              <input type="number" step="0.1" min="-36" max="24" value="${apo.preampDb.toFixed(1)}" onchange="window.updateApoPreamp(parseFloat(this.value))" class="lg-input w-20 px-2.5 py-1 text-amber-200 tabular-nums" />
-              <span class="text-slate-300/80">dB</span>
+            <div class="flex items-center gap-1.5 text-xs tabular-nums">
+              <span class="text-ink-2">Preamp:</span>
+              <input type="number" step="0.1" min="-36" max="24" value="${apo.preampDb.toFixed(1)}" onchange="window.updateApoPreamp(parseFloat(this.value))" class="lg-input w-20 px-2.5 py-1 text-warn tabular-nums" />
+              <span class="text-ink-2">dB</span>
             </div>
           </div>
-          <button type="button" onclick="window.addApoFilterRow()" class="lg-btn lg-btn-amber px-3.5 py-1.5 text-xs font-semibold">
+          <button type="button" onclick="window.addApoFilterRow()" class="lg-btn px-3.5 py-1.5 text-xs font-semibold">
             + Add APO Filter
           </button>
         </div>
         ${
           apo.filters.length === 0
-            ? `<div class="lg-subcard p-6 text-center text-xs text-slate-300/80 border-dashed border-white/15">No APO filters. Upload a <code class="text-amber-200">.txt</code> above or click <strong class="text-amber-200">+ Add APO Filter</strong>.</div>`
+            ? `<div class="lg-subcard p-6 text-center text-xs text-ink-2 border-dashed border-line">No APO filters. Upload a <code class="text-warn">.txt</code> above or click <strong class="text-warn">+ Add APO Filter</strong>.</div>`
             : `<div class="lg-subcard overflow-x-auto">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr class="bg-white/[0.04] text-slate-300/80 border-b border-white/10 font-mono text-[11px]">
+                    <tr class="bg-ink/[0.04] text-ink-2 border-b border-line tabular-nums text-[11px]">
                       <th class="py-2.5 px-3">#</th>
                       <th class="py-2.5 px-2">On</th>
                       <th class="py-2.5 px-2">Channel</th>
@@ -232,22 +232,22 @@
                       <th class="py-2.5 px-3 text-right">Remove</th>
                     </tr>
                   </thead>
-                  <tbody class="divide-y divide-white/[0.06]">
+                  <tbody class="divide-y divide-line">
                     ${apo.filters
                       .map(
                         (f, i) => `
-                      <tr id="apo-row-${i}" class="${f.enabled ? "bg-white/[0.02]" : "opacity-50"} hover:bg-white/[0.06] transition">
-                        <td class="py-1.5 px-3 font-mono text-slate-300/75">${i + 1}</td>
-                        <td class="py-1.5 px-2"><input type="checkbox" ${f.enabled ? "checked" : ""} onchange="window.updateApoFilter(${i}, 'enabled', this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" /></td>
+                      <tr id="apo-row-${i}" class="${f.enabled ? "bg-ink/[0.02]" : "opacity-50"} hover:bg-ink/[0.06] transition">
+                        <td class="py-1.5 px-3 tabular-nums text-ink-2">${i + 1}</td>
+                        <td class="py-1.5 px-2"><input type="checkbox" ${f.enabled ? "checked" : ""} onchange="window.updateApoFilter(${i}, 'enabled', this.checked)" class="w-3.5 h-3.5 rounded accent-accent cursor-pointer" /></td>
                         <td class="py-1.5 px-2">
-                          <select onchange="window.updateApoFilter(${i}, 'channel', this.value)" class="lg-input px-2 py-1 font-mono text-[11px]">
+                          <select onchange="window.updateApoFilter(${i}, 'channel', this.value)" class="lg-input px-2 py-1 tabular-nums text-[11px]">
                             <option value="BOTH" ${f.channel === "BOTH" ? "selected" : ""}>L+R</option>
                             <option value="L" ${f.channel === "L" ? "selected" : ""}>L</option>
                             <option value="R" ${f.channel === "R" ? "selected" : ""}>R</option>
                           </select>
                         </td>
                         <td class="py-1.5 px-2">
-                          <select onchange="window.updateApoFilter(${i}, 'type', this.value)" class="lg-input px-2 py-1 font-mono text-[11px]">
+                          <select onchange="window.updateApoFilter(${i}, 'type', this.value)" class="lg-input px-2 py-1 tabular-nums text-[11px]">
                             <option value="pk" ${f.type === "pk" ? "selected" : ""}>PK</option>
                             <option value="ls" ${f.type === "ls" ? "selected" : ""}>LS</option>
                             <option value="hs" ${f.type === "hs" ? "selected" : ""}>HS</option>
@@ -256,10 +256,10 @@
                             <option value="no" ${f.type === "no" ? "selected" : ""}>NO</option>
                           </select>
                         </td>
-                        <td class="py-1.5 px-2"><input type="number" min="1" max="24000" step="1" value="${f.f0}" onchange="window.updateApoFilter(${i}, 'f0', parseFloat(this.value))" class="lg-input w-20 px-2 py-1 font-mono tabular-nums" /></td>
-                        <td class="py-1.5 px-2"><input type="number" min="-36" max="36" step="0.1" value="${f.gainDb}" onchange="window.updateApoFilter(${i}, 'gainDb', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 font-mono tabular-nums" /></td>
-                        <td class="py-1.5 px-2"><input type="number" min="0.05" max="40" step="0.05" value="${f.q}" onchange="window.updateApoFilter(${i}, 'q', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 font-mono tabular-nums" /></td>
-                        <td class="py-1.5 px-3 text-right"><button type="button" onclick="window.removeApoFilter(${i})" class="lg-btn lg-btn-rose px-2.5 py-0.5">×</button></td>
+                        <td class="py-1.5 px-2"><input type="number" min="1" max="24000" step="1" value="${f.f0}" onchange="window.updateApoFilter(${i}, 'f0', parseFloat(this.value))" class="lg-input w-20 px-2 py-1 tabular-nums" /></td>
+                        <td class="py-1.5 px-2"><input type="number" min="-36" max="36" step="0.1" value="${f.gainDb}" onchange="window.updateApoFilter(${i}, 'gainDb', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 tabular-nums" /></td>
+                        <td class="py-1.5 px-2"><input type="number" min="0.05" max="40" step="0.05" value="${f.q}" onchange="window.updateApoFilter(${i}, 'q', parseFloat(this.value))" class="lg-input w-18 px-2 py-1 tabular-nums" /></td>
+                        <td class="py-1.5 px-3 text-right"><button type="button" onclick="window.removeApoFilter(${i})" class="lg-btn px-2.5 py-0.5">×</button></td>
                       </tr>
                     `
                       )
@@ -284,7 +284,7 @@
 
       const row = document.getElementById(`peq-row-${stageIdx}-${bandIdx}`);
       if (row) {
-        row.className = `${enabled ? "bg-white/[0.03]" : "bg-transparent opacity-50"} hover:bg-white/[0.07] transition`;
+        row.className = `${enabled ? "bg-ink/[0.03]" : "bg-transparent opacity-50"} hover:bg-ink/[0.07] transition`;
       }
       const enEl = document.getElementById(`peq-en-${stageIdx}-${bandIdx}`);
       if (enEl && enEl.checked !== enabled) enEl.checked = enabled;

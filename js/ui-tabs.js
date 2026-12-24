@@ -15,23 +15,11 @@
       const LS_KEY = "biriUiActiveTab";
 
       // --- Relocate existing nodes into tab homes (move, don't recreate) ---
-      const slotGrid = document.getElementById("slotGrid");
-      const listenSection = document.getElementById("audioPlayerSection");
-      if (slotGrid && listenSection) listenSection.prepend(slotGrid);
 
       const utilList = document.getElementById("utilityPipelineList");
       const utilCard = utilList ? utilList.closest(".lg-panel") : null;
       const effetuneHost = document.getElementById("effetuneHost");
       if (utilCard && effetuneHost) effetuneHost.appendChild(utilCard);
-
-      // Export buttons (Preset / APO / BRIR) live in the tab bar after Clear.
-      const brirTabBtn = document.getElementById("exportBrirWavBtnTab");
-      if (brirTabBtn) {
-        brirTabBtn.addEventListener("click", () => {
-          const synthExportBtn = document.getElementById("ashExport4chBtn");
-          if (synthExportBtn) synthExportBtn.click();
-        });
-      }
 
       // --- Display popover: Y-span presets (static) + Smoothing/Calibration cards (moved) ---
       const displayCardsHost = document.getElementById("displayCardsHost");
@@ -172,38 +160,94 @@
       setSumOpen = wireDropdown("sumPopoverBtn", "sumPopover", () => { setDisplayOpen(false); setEffetuneOpen(false); });
       setEffetuneOpen = wireDropdown("effetunePopoverBtn", "effetunePopover", () => { setDisplayOpen(false); setSumOpen(false); });
 
-      // --- Live workspace: routing panel (inside the shared player section
-      // in markup) moves into its own tab home. The player section itself is
-      // multi-panel ("analyze live") and stays put. ---
-      const liveRoutingPanel = document.getElementById("liveRoutingPanel");
-      const liveWorkspacePanel = document.getElementById("liveWorkspacePanel");
-      if (liveRoutingPanel && liveWorkspacePanel) liveWorkspacePanel.appendChild(liveRoutingPanel);
 
-      // --- SUM Config card -> toolbar host beside Display; Binaural studio -> graph sidebar ---
+      // --- SUM Config card -> toolbar host beside Display ---
       const sumHost = document.getElementById("sumConfigHost");
       const sumModeEl = document.getElementById("brirSumMode");
       const sumCard = sumModeEl ? sumModeEl.closest(".lg-panel") : null;
       if (sumHost && sumCard) sumHost.appendChild(sumCard);
-      const asideEl = document.getElementById("analyzeAside");
-      const ashSection = document.getElementById("ashBinauralSection");
-      if (asideEl && ashSection) asideEl.appendChild(ashSection);
-      // Advanced Settings: horizontal always-expanded strip under the graph toolbar.
-      const advHost = document.getElementById("ashAdvancedHost");
-      const advSettings = document.getElementById("ashAdvancedSettings");
-      if (advHost && advSettings) advHost.appendChild(advSettings);
+
+      // --- Drawers: one per dock (side, bottom), remembered per tab ---
+      const DRAWER_KEY = "mybrirOpenDrawers";
+      const narrow = window.matchMedia("(max-width: 1023px)");
+      const drawerButtons = Array.from(document.querySelectorAll("[data-drawer]"));
+      const docks = Array.from(document.querySelectorAll("[data-dock]"));
+      let openDrawers = { analyze: { side: "files" }, live: {}, mushra: { side: "setup" } };
+      try { openDrawers = { ...openDrawers, ...JSON.parse(localStorage.getItem(DRAWER_KEY)) }; } catch (_) {}
+      if (narrow.matches) openDrawers = { analyze: {}, live: {}, mushra: {} };
+
+      function syncDrawers() {
+        const tab = window.__uiActiveTab;
+        const open = openDrawers[tab];
+        for (const btn of drawerButtons) {
+          btn.setAttribute("aria-expanded", String(btn.dataset.tabs === tab && open[btn.dataset.dockTarget] === btn.dataset.drawer));
+        }
+        for (const dock of docks) {
+          const id = open[dock.dataset.dock];
+          dock.hidden = !id;
+          for (const panel of dock.querySelectorAll("[data-drawer-panel]")) panel.hidden = panel.dataset.drawerPanel !== id;
+          if (id) dock.querySelector("h2").textContent = drawerButtons.find((b) => b.dataset.drawer === id).textContent;
+        }
+      }
+      function setDrawer(tab, dock, id) {
+        if (narrow.matches) openDrawers[tab] = {};
+        openDrawers[tab][dock] = id;
+        if (!narrow.matches) {
+          try { localStorage.setItem(DRAWER_KEY, JSON.stringify(openDrawers)); } catch (_) {}
+        }
+        syncDrawers();
+      }
+      function closeDock(dock) {
+        const tab = window.__uiActiveTab;
+        const btn = drawerButtons.find((b) => b.dataset.drawer === openDrawers[tab][dock]);
+        setDrawer(tab, dock, null);
+        if (btn) btn.focus();
+      }
+      for (const btn of drawerButtons) {
+        btn.addEventListener("click", () => {
+          const dock = btn.dataset.dockTarget;
+          const isOpen = btn.getAttribute("aria-expanded") === "true";
+          if (btn.dataset.tabs !== window.__uiActiveTab) activateTab(btn.dataset.tabs);
+          setDrawer(btn.dataset.tabs, dock, isOpen ? null : btn.dataset.drawer);
+          if (!isOpen) document.querySelector(`[data-dock="${dock}"] .drawer-body`).scrollTop = 0;
+        });
+      }
+      for (const dock of docks) {
+        dock.querySelector("[data-drawer-close]").addEventListener("click", () => closeDock(dock.dataset.dock));
+        dock.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDock(dock.dataset.dock); });
+      }
+      narrow.addEventListener("change", () => {
+        openDrawers = { analyze: {}, live: {}, mushra: {} };
+        syncDrawers();
+      });
+
+      // MUSHRA: setup gives way to the stimuli, results open on reveal.
+      const deck = document.getElementById("mushraDeckGrid");
+      const results = document.getElementById("mushraResultsPanel");
+      const resultsBtn = drawerButtons.find((b) => b.dataset.drawer === "results");
+      const isShown = (el) => !el.classList.contains("hidden");
+      let deckShown = isShown(deck);
+      let resultsShown = isShown(results);
+      resultsBtn.disabled = !resultsShown;
+      new MutationObserver(() => {
+        if (isShown(deck) !== deckShown) {
+          deckShown = !deckShown;
+          if (deckShown && openDrawers.mushra.side === "setup") setDrawer("mushra", "side", null);
+        }
+        if (isShown(results) !== resultsShown) {
+          resultsShown = !resultsShown;
+          resultsBtn.disabled = !resultsShown;
+          setDrawer("mushra", "bottom", resultsShown ? "results" : null);
+        }
+      }).observe(document.getElementById("app"), { subtree: true, attributes: true, attributeFilter: ["class"] });
 
       // --- Tab activation ---
       const tabButtons = Array.from(document.querySelectorAll("[data-ui-tab-btn]"));
       const panels = Array.from(document.querySelectorAll("[data-ui-tab-panel]"));
 
-      const tabScrollY = { analyze: 0, live: 0, mushra: 0 };
       function activateTab(id, focusBtn = false) {
         if (TAB_MIGRATE[id]) id = TAB_MIGRATE[id];
         if (!TAB_IDS.includes(id)) id = "analyze";
-        const prevBtn = tabButtons.find((b) => b.getAttribute("aria-selected") === "true");
-        const prevId = prevBtn ? prevBtn.getAttribute("data-ui-tab-btn") : null;
-        const switched = prevId && prevId !== id && TAB_IDS.includes(prevId);
-        if (switched) tabScrollY[prevId] = window.scrollY;
         for (const btn of tabButtons) {
           const on = btn.getAttribute("data-ui-tab-btn") === id;
           btn.setAttribute("aria-selected", on ? "true" : "false");
@@ -215,26 +259,15 @@
           panel.hidden = !panel.getAttribute("data-ui-tab-panel").split(/\s+/).includes(id);
         }
         window.__uiActiveTab = id;
+        document.getElementById("app").dataset.tab = id;
         syncSlotChips(true);
         // Re-sync analyser taps immediately: the meter loop may be asleep
         // (js/audio-engine.js rAF sleep), so it cannot be relied on to notice the switch.
         if (typeof syncMeterTap === "function") syncMeterTap();
         if (typeof syncFftTap === "function") syncFftTap();
-        // Source slots are an Analyze-tab concept: the Live tab keeps the
-        // player strip (transport/meters) without the slot row.
-        const slotGridEl = document.getElementById("slotGrid");
-        if (slotGridEl) slotGridEl.classList.toggle("hidden", id !== "analyze");
+        syncDrawers();
         try { localStorage.setItem(LS_KEY, id); } catch (_) {}
-        if (switched) {
-          // Restore the incoming tab's saved scroll offset (0 = top on first
-          // visit). Queued before chip-click scrollIntoView rAFs, which are
-          // enqueued after activateTab returns and therefore still win.
-          const restoreY = tabScrollY[id] || 0;
-          requestAnimationFrame(() => {
-            window.scrollTo(0, restoreY);
-            if (id === "analyze" && typeof renderCanvas === "function") renderCanvas();
-          });
-        } else if (id === "analyze") {
+        if (id === "analyze") {
           // Canvas was sized at min-clamp while hidden; redraw at true size.
           requestAnimationFrame(() => {
             if (typeof renderCanvas === "function") renderCanvas();
@@ -250,8 +283,8 @@
         tabBar.addEventListener("keydown", (e) => {
           const cur = tabButtons.findIndex((b) => b.getAttribute("aria-selected") === "true");
           let next = null;
-          if (e.key === "ArrowRight") next = (cur + 1) % tabButtons.length;
-          else if (e.key === "ArrowLeft") next = (cur - 1 + tabButtons.length) % tabButtons.length;
+          if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (cur + 1) % tabButtons.length;
+          else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (cur - 1 + tabButtons.length) % tabButtons.length;
           else if (e.key === "Home") next = 0;
           else if (e.key === "End") next = tabButtons.length - 1;
           if (next !== null && next >= 0) {
@@ -306,7 +339,7 @@
           const txt = chip.querySelector("[data-chip-text]");
           if (txt && txt.textContent !== c.text) txt.textContent = c.text;
           if (dot) {
-            const dotCls = "w-2 h-2 rounded-full " + (c.on ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" : "bg-slate-500");
+            const dotCls = "w-2 h-2 " + (c.on ? "bg-ink" : "bg-mute");
             if (dot.className !== dotCls) dot.className = dotCls;
           }
         });
@@ -315,10 +348,6 @@
         chip.addEventListener("click", () => {
           const tab = chip.getAttribute("data-chip-tab") || "analyze";
           activateTab(tab, false);
-          requestAnimationFrame(() => {
-            const target = document.getElementById("audioPlayerSection");
-            if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-          });
         });
       });
 

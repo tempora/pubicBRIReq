@@ -8,8 +8,8 @@
 
     function setAnchorMode(mode) {
       state.anchorMode = mode;
-      const activeCls = "lg-seg-btn px-2 py-1.5 text-[11px] font-semibold text-white";
-      const idleCls = "lg-seg-btn px-2 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white";
+      const activeCls = "lg-seg-btn px-2 py-1.5 text-[11px] font-semibold text-ink";
+      const idleCls = "lg-seg-btn px-2 py-1.5 text-[11px] font-semibold text-ink-2 hover:text-ink";
       const btnLinked = document.getElementById("btnNormLinked");
       const btnIndep = document.getElementById("btnNormIndep");
       const btnRaw = document.getElementById("btnRawSpl");
@@ -86,8 +86,8 @@
         state.yMax = ymax;
         document.querySelectorAll(".yscale-btn").forEach((b) => {
           b.className = b === btn
-            ? "yscale-btn lg-btn lg-btn-sky px-2.5 py-1 text-xs font-mono"
-            : "yscale-btn lg-btn px-2.5 py-1 text-xs font-mono text-slate-200";
+            ? "yscale-btn lg-btn lg-btn-on px-2.5 py-1 text-xs tabular-nums"
+            : "yscale-btn lg-btn px-2.5 py-1 text-xs tabular-nums text-ink";
         });
         renderCanvas();
       });
@@ -114,8 +114,8 @@
       state.fMax = 20000;
       document.querySelectorAll(".yscale-btn").forEach((b) => {
         b.className = b.dataset.yscale === "-30,30"
-          ? "yscale-btn lg-btn lg-btn-sky px-2.5 py-1 text-xs font-mono"
-          : "yscale-btn lg-btn px-2.5 py-1 text-xs font-mono text-slate-200";
+          ? "yscale-btn lg-btn lg-btn-on px-2.5 py-1 text-xs tabular-nums"
+          : "yscale-btn lg-btn px-2.5 py-1 text-xs tabular-nums text-ink";
       });
       renderCanvas();
     }
@@ -125,19 +125,16 @@
       state.graphToolMode = mode;
       const eqBtn = document.getElementById("toolModeEqBtn");
       const panBtn = document.getElementById("toolModePanBtn");
-      const helpPill = document.getElementById("canvasHelpPill");
       if (mode === "eq") {
-        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-white";
-        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white";
+        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-ink";
+        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-ink-2 hover:text-ink";
         syncSegmentedThumb("toolModeSeg", eqBtn, "purple");
         frCanvas.style.cursor = "crosshair";
-        helpPill.innerHTML = "<span>Drag: draw EQ</span><span>•</span><span>Right-click dot: type</span><span>•</span><span>Wheel: Q</span><span>•</span><span>Right-drag: pan</span>";
       } else {
-        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-white";
-        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white";
+        panBtn.className = "lg-seg-btn px-3 py-1 text-xs font-semibold text-ink";
+        eqBtn.className = "lg-seg-btn px-3 py-1 text-xs font-medium text-ink-2 hover:text-ink";
         syncSegmentedThumb("toolModeSeg", panBtn, "sky");
         frCanvas.style.cursor = "grab";
-        helpPill.innerHTML = "<span>Drag: Pan</span><span>•</span><span>Dbl-Click: Reset</span>";
       }
       if (typeof closeEqDotTypeMenu === "function") closeEqDotTypeMenu();
       hoveredEqHandle = null;
@@ -171,7 +168,7 @@
     let latestCanvasPointerEvent = null;
 
     function getPlotGeometry(rect) {
-      const pad = { top: 28, right: 20, bottom: 36, left: 54 };
+      const pad = { top: 12, right: 20, bottom: 36, left: 54 };
       return {
         pad,
         plotW: Math.max(50, rect.width - pad.left - pad.right),
@@ -254,9 +251,9 @@
       list.innerHTML = EQ_DOT_FILTER_OPTIONS.map((opt) => {
         const active = opt.id === curType;
         return `
-          <button type="button" data-filter-type="${opt.id}" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-left transition ${active ? "bg-purple-500/30 text-white border border-purple-300/40" : "text-slate-200 hover:bg-white/10 border border-transparent"}">
+          <button type="button" data-filter-type="${opt.id}" class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition ${active ? "bg-ink/10 text-ink border border-ink/40" : "text-ink hover:bg-ink/10 border border-transparent"}">
             <span>${opt.label}</span>
-            ${active ? '<span class="text-purple-200 text-[10px]">✓</span>' : ""}
+            ${active ? '<span class="text-ink text-[11px]">✓</span>' : ""}
           </button>
         `;
       }).join("");
@@ -457,16 +454,9 @@
       const f = freqGrid[bestIdx];
       document.getElementById("ttFreq").textContent = f >= 1000 ? `${(f / 1000).toFixed(2)} kHz` : `${f.toFixed(1)} Hz`;
 
-      const fmt = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} dB`;
-      const tgtDb = comp.targetCurve[bestIdx];
-      const boundsDb = typeof TARGET_BOUNDS_DB === "number" ? TARGET_BOUNDS_DB : 2.5;
-      document.getElementById("ttRows").innerHTML = `
-        <div class="flex justify-between gap-4"><span class="text-cyan-400">Final Left:</span><span class="text-white font-semibold">${fmt(comp.finalL[bestIdx])}</span></div>
-        <div class="flex justify-between gap-4"><span class="text-orange-400">Final Right:</span><span class="text-white font-semibold">${fmt(comp.finalR[bestIdx])}</span></div>
-        <div class="flex justify-between gap-4"><span class="text-purple-300">Net DSP+BRIR:</span><span>${fmt(comp.netDspL[bestIdx])} / ${fmt(comp.netDspR[bestIdx])}</span></div>
-        <div class="flex justify-between gap-4"><span class="text-emerald-300">${getActiveSpeakerTargetLabel()}:</span><span>${fmt(tgtDb)}</span></div>
-        ${state.visibleCurves.targetBounds !== false ? `<div class="flex justify-between gap-4"><span class="text-emerald-200/70">Target Bounds (&plusmn;${boundsDb} dB):</span><span>${fmt(tgtDb - boundsDb)} / ${fmt(tgtDb + boundsDb)}</span></div>` : ""}
-      `;
+      const fmt = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
+      document.getElementById("ttLeft").textContent = `L ${fmt(comp.finalL[bestIdx])}`;
+      document.getElementById("ttRight").textContent = `R ${fmt(comp.finalR[bestIdx])}`;
       tooltip.classList.remove("hidden");
       renderCanvas();
     }

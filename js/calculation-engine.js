@@ -586,7 +586,6 @@
         rightFilterCount === 0 &&
         (!state.preset || state.preset.pipeline.every((s) => !s.enabled || s.name === "Section"));
 
-      document.getElementById("emptyCanvasHint").classList.toggle("hidden", !isChainEmpty);
       const surroundAggOn = state.upmix71?.enabled && typeof computeUpmix71AggregateSpectra === "function"
         && (() => { try { return !!computeUpmix71AggregateSpectra(); } catch (_) { return false; } })();
       document.getElementById("complianceBadge").textContent = (isChainEmpty
@@ -602,9 +601,9 @@
         `RIGHT (R): ${rightFilterCount} filter${rightFilterCount === 1 ? "" : "s"} | ${net1kR >= 0 ? "+" : ""}${net1kR.toFixed(2)} dB @ 1k`;
 
       document.getElementById("leftEqDot").className =
-        leftFilterCount > 0 ? "w-2 h-2 rounded-full bg-cyan-400" : "w-2 h-2 rounded-full bg-slate-600";
+        leftFilterCount > 0 ? "w-2 h-2 bg-chl" : "w-2 h-2 bg-mute";
       document.getElementById("rightEqDot").className =
-        rightFilterCount > 0 ? "w-2 h-2 rounded-full bg-orange-400" : "w-2 h-2 rounded-full bg-slate-600";
+        rightFilterCount > 0 ? "w-2 h-2 bg-chr" : "w-2 h-2 bg-mute";
 
       const symBadge = document.getElementById("symmetryStatusBadge");
       let maxDiff = 0;
@@ -613,13 +612,13 @@
       }
       if (leftFilterCount === 0 && rightFilterCount === 0 && !hasBalance) {
         symBadge.textContent = "No Active EQ Filters";
-        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 font-mono text-[11px] text-slate-200";
+        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 tabular-nums text-[11px] text-ink";
       } else if (maxDiff < 0.05) {
         symBadge.textContent = "Matched Stereo EQ (L+R Linked)";
-        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 font-mono text-[11px] bg-emerald-400/[0.18] border-emerald-300/40 text-emerald-100";
+        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 tabular-nums text-[11px] bg-ink/10 border-ink/40 text-ink";
       } else {
         symBadge.textContent = `Asymmetric L/R EQ Active (Δmax ${maxDiff.toFixed(2)} dB)`;
-        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 font-mono text-[11px] bg-amber-400/20 border-amber-300/45 text-amber-100";
+        symBadge.className = "lg-pill inline-flex items-center gap-1.5 px-3 py-1 tabular-nums text-[11px] bg-warn/20 border-warn/45 text-warn";
       }
 
       const balPill = document.getElementById("balanceStatusPill");

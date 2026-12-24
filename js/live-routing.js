@@ -146,9 +146,9 @@
       const txt = liveEl("liveRoutingStatusText");
       if (txt) txt.textContent = text;
       if (dot) {
-        dot.className = "w-2.5 h-2.5 rounded-full shrink-0 " + (live
-          ? "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]"
-          : "bg-slate-500");
+        dot.className = "w-2.5 h-2.5 shrink-0 " + (live
+          ? "bg-accent"
+          : "bg-mute");
       }
       const btn = liveEl("liveInputToggleBtn");
       if (btn) btn.textContent = liveRoutingState.busy ? "Working…" : ((live || liveRoutingState.wantActive) ? "Stop live input" : "Start live input");
@@ -1422,35 +1422,6 @@
       } else {
         setLiveDetail("liveDetailGraph", "—");
       }
-      // Heap (Chromium performance.memory)
-      try {
-        if (performance.memory) {
-          const usedMb = performance.memory.usedJSHeapSize / 1048576;
-          const limMb = performance.memory.jsHeapSizeLimit / 1048576;
-          setLiveDetail("liveDetailHeap", `${usedMb.toFixed(0)} / ${limMb.toFixed(0)} MB`);
-        } else {
-          setLiveDetail("liveDetailHeap", "n/a (browser)");
-        }
-      } catch (_) { setLiveDetail("liveDetailHeap", "n/a"); }
-      // Battery
-      const bat = liveRoutingState.battery;
-      setLiveDetail("liveDetailBattery", bat ? `${Math.round(bat.level * 100)}%${bat.charging ? " · charging" : " · discharging"}` : "n/a");
-      // Meter fps (measured from the live-input loop when active, else target)
-      const now = performance.now();
-      if (liveRoutingState.lastFpsTs) {
-        const dt = (now - liveRoutingState.lastFpsTs) / 1000;
-        if (dt >= 0.9) {
-          liveRoutingState.meterFpsMeasured = Math.round((liveRoutingState.meterFrames - liveRoutingState.lastFpsFrames) / dt);
-          liveRoutingState.lastFpsTs = now;
-          liveRoutingState.lastFpsFrames = liveRoutingState.meterFrames;
-        }
-      } else {
-        liveRoutingState.lastFpsTs = now;
-        liveRoutingState.lastFpsFrames = liveRoutingState.meterFrames;
-      }
-      setLiveDetail("liveDetailFps", liveRoutingState.active
-        ? `${liveRoutingState.meterFpsMeasured} fps (target ${effectiveLiveMeterFps()})`
-        : `target ${effectiveLiveMeterFps()} fps`);
       maybeAutoSuspendContext();
     }
 
@@ -1477,15 +1448,15 @@
       const volSlider = liveEl("liveOutVolSlider");
       if (volSlider && document.activeElement !== volSlider) volSlider.value = String(audioEngine.outputGainDb);
       setLiveLabel("liveMuteBtn", audioEngine.muted ? "Unmute" : "Mute");
-      setLiveLabel("liveDspToggleLabel", audioEngine.dspActive ? "DSP: ACTIVE (A/B)" : "DSP: BYPASSED (DRY)");
-      setLiveClass("liveDspToggleDot", "w-2 h-2 rounded-full " + (audioEngine.dspActive
-        ? "bg-emerald-300 shadow-[0_0_8px_rgba(110,231,183,0.9)]"
-        : "bg-amber-300"));
-      setLiveClass("liveDspToggleBtn", "lg-btn px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 " + (audioEngine.dspActive ? "lg-btn-emerald" : "lg-btn-amber"));
-      setLiveLabel("liveLimiterBtn", audioEngine.limiterEnabled ? "Limiter: ON" : "Limiter: OFF");
+      setLiveLabel("liveDspToggleLabel", audioEngine.dspActive ? "DSP on" : "DSP bypassed");
+      setLiveClass("liveDspToggleDot", "w-2 h-2 " + (audioEngine.dspActive
+        ? "bg-ink"
+        : "bg-warn"));
+      setLiveClass("liveDspToggleBtn", "lg-btn px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 " + (audioEngine.dspActive ? "lg-btn-on" : "lg-btn-amber"));
+      setLiveLabel("liveLimiterBtn", audioEngine.limiterEnabled ? "Limiter on" : "Limiter off");
       setLiveClass("liveLimiterBtnCls", audioEngine.limiterEnabled
-        ? "lg-btn lg-btn-indigo px-3 py-1.5 text-xs font-mono"
-        : "lg-btn px-3 py-1.5 text-xs font-mono text-slate-300");
+        ? "lg-btn lg-btn-on px-3 py-1.5 text-xs tabular-nums"
+        : "lg-btn px-3 py-1.5 text-xs tabular-nums text-ink-2");
       const limBtn = liveEl("liveLimiterBtn");
       if (limBtn && limBtn.className !== liveLabelCache.liveLimiterBtnCls) {
         limBtn.className = liveLabelCache.liveLimiterBtnCls;
@@ -1594,7 +1565,7 @@
       const liveClip = liveEl("liveClipLed");
       liveClip?.addEventListener("click", () => {
         liveEl("audioClipLed")?.click();
-        liveClip.className = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold text-slate-400 shrink-0 transition cursor-pointer";
+        liveClip.className = "lg-pill px-2.5 py-1 text-[11px] tabular-nums font-bold text-mute shrink-0 transition cursor-pointer";
       });
 
       applyLiveMeterFps();

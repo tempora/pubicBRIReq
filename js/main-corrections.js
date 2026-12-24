@@ -479,7 +479,6 @@
 
     document.getElementById("consolidateMainEqBtn").addEventListener("click", consolidateAndSortMainCorrections);
 
-    document.getElementById("streamlineMainEqBtn").addEventListener("click", streamlineMainCorrectionsToBounds);
     document.getElementById("graphAutoEqBtn").addEventListener("click", streamlineMainCorrectionsToBounds);
 
     document.getElementById("addSectionBtn").addEventListener("click", () => {

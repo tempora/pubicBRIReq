@@ -3,10 +3,10 @@
       document.getElementById("iconPlay").classList.toggle("hidden", playing);
       document.getElementById("iconPause").classList.toggle("hidden", !playing);
       document.getElementById("audioTrackDot").className = playing
-        ? "w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)] shrink-0"
+        ? "w-2.5 h-2.5 bg-ink shrink-0"
         : audioEngine.trackLoaded
-          ? "w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0"
-          : "w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0";
+          ? "w-2.5 h-2.5 bg-ink shrink-0"
+          : "w-2.5 h-2.5 bg-mute shrink-0";
       const mBtn = document.getElementById("mushraPlayPauseBtn");
       if (mBtn) {
         mBtn.textContent = playing ? "Pause Track" : "Play Track";
@@ -216,13 +216,13 @@
 
     function syncLoopButtonsUI() {
       document.getElementById("audioLoopBtn").className = audioEl.loop
-        ? "lg-btn lg-btn-sky p-2 shrink-0"
-        : "lg-btn p-2 text-slate-300 shrink-0";
+        ? "lg-btn lg-btn-on p-2 shrink-0"
+        : "lg-btn p-2 text-ink-2 shrink-0";
       const mLoop = document.getElementById("mushraLoopBtn");
       if (mLoop) {
         mLoop.className = audioEl.loop
-          ? "lg-btn lg-btn-sky p-1.5 shrink-0"
-          : "lg-btn p-1.5 text-slate-300 shrink-0";
+          ? "lg-btn lg-btn-on p-1.5 shrink-0"
+          : "lg-btn p-1.5 text-ink-2 shrink-0";
       }
     }
 
@@ -292,13 +292,13 @@
       const dot = document.getElementById("audioDspToggleDot");
       const lbl = document.getElementById("audioDspToggleLabel");
       if (audioEngine.dspActive) {
-        btn.className = "lg-btn lg-btn-emerald px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5";
-        dot.className = "w-2 h-2 rounded-full bg-emerald-300 shadow-[0_0_8px_rgba(110,231,183,0.9)]";
-        lbl.textContent = "DSP: ACTIVE (A/B)";
+        btn.className = "lg-btn lg-btn-on px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5";
+        dot.className = "w-2 h-2 bg-ink";
+        lbl.textContent = "DSP on";
       } else {
-        btn.className = "lg-btn lg-btn-amber px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5";
-        dot.className = "w-2 h-2 rounded-full bg-amber-300";
-        lbl.textContent = "DSP: BYPASSED (DRY)";
+        btn.className = "lg-btn px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5";
+        dot.className = "w-2 h-2 bg-warn";
+        lbl.textContent = "DSP bypassed";
       }
       if (audioEngine.ctx) {
         const now = audioEngine.ctx.currentTime;
@@ -311,10 +311,10 @@
     document.getElementById("audioLimiterBtn").addEventListener("click", () => {
       audioEngine.limiterEnabled = !audioEngine.limiterEnabled;
       const btn = document.getElementById("audioLimiterBtn");
-      btn.textContent = audioEngine.limiterEnabled ? "Limiter: ON" : "Limiter: OFF";
+      btn.textContent = audioEngine.limiterEnabled ? "Limiter on" : "Limiter off";
       btn.className = audioEngine.limiterEnabled
-        ? "lg-btn lg-btn-indigo px-3 py-1.5 text-xs font-mono"
-        : "lg-btn px-3 py-1.5 text-xs font-mono text-slate-300";
+        ? "lg-btn lg-btn-on px-3 py-1.5 text-xs tabular-nums"
+        : "lg-btn px-3 py-1.5 text-xs tabular-nums text-ink-2";
       wireOutputStage();
     });
 
@@ -344,7 +344,7 @@
     document.getElementById("audioClipLed").addEventListener("click", () => {
       audioEngine.clipped = false;
       document.getElementById("audioClipLed").className =
-        "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold text-slate-400 shrink-0 transition";
+        "lg-pill px-2.5 py-1 text-[11px] tabular-nums font-bold text-mute shrink-0 transition";
     });
 
     // Spacebar Play/Pause shortcut when not typing in an input

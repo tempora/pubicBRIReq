@@ -256,11 +256,11 @@
     }
 
     function getMushraScoreBandLabel(score) {
-      if (score >= 80) return { label: "Excellent", cls: "text-emerald-300" };
-      if (score >= 60) return { label: "Good", cls: "text-sky-300" };
-      if (score >= 40) return { label: "Fair", cls: "text-amber-300" };
-      if (score >= 20) return { label: "Poor", cls: "text-orange-300" };
-      return { label: "Bad", cls: "text-rose-300" };
+      if (score >= 80) return { label: "Excellent", cls: "text-ink-2" };
+      if (score >= 60) return { label: "Good", cls: "text-ink-2" };
+      if (score >= 40) return { label: "Fair", cls: "text-warn" };
+      if (score >= 20) return { label: "Poor", cls: "text-chr" };
+      return { label: "Bad", cls: "text-accent" };
     }
 
     function clonePresetClean(src) {
@@ -687,7 +687,7 @@
       });
 
       genBtn.disabled = false;
-      genBtn.textContent = "Generate & Shuffle Variations";
+      genBtn.textContent = "Generate";
       progWrap.classList.add("hidden");
 
       if (!ok) {
@@ -897,7 +897,7 @@
         if (preview) {
           preview.innerHTML = files.length
             ? files.map((f) => `<div>• ${f.name}</div>`).join("")
-            : `<div class="text-slate-400/80">No BRIR files added yet.</div>`;
+            : `<div class="text-mute">No BRIR files added yet.</div>`;
         }
         return [];
       }
@@ -906,7 +906,7 @@
       const fixedSpace = mushraCurrentAshSpace();
       const fixedListener = mushraFixedListenerRef();
       const fail = (msg) => {
-        if (preview) preview.innerHTML = `<div class="text-rose-300">${msg}</div>`;
+        if (preview) preview.innerHTML = `<div class="text-accent">${msg}</div>`;
         return [];
       };
       if (!fixedSpace) return fail("No acoustic space selected in the ASH tab.");
@@ -929,9 +929,9 @@
       if (combos.length < need) return fail(`Pool too small: drew ${combos.length}/${need} combos — widen the filters.`);
       mushraState.brirPoolDraft = combos;
       if (preview) {
-        const refLine = `<div class="text-sky-300">REF: ${fixedSpace.id} × ${fixedListener.listenerName || fixedListener.listenerId}</div>`;
+        const refLine = `<div class="text-ink-2">REF: ${fixedSpace.id} × ${fixedListener.listenerName || fixedListener.listenerId}</div>`;
         preview.innerHTML = refLine + combos.map((c) =>
-          `<div>• ${c.space.id} ${c.space.name} (RT60 ${(c.space.rt60 || 0).toFixed(2)}s) × ${c.listener.listenerName || c.listener.listenerId} <span class="text-slate-500">[${c.listener.datasetName}]</span></div>`
+          `<div>• ${c.space.id} ${c.space.name} (RT60 ${(c.space.rt60 || 0).toFixed(2)}s) × ${c.listener.listenerName || c.listener.listenerId} <span class="text-mute">[${c.listener.datasetName}]</span></div>`
         ).join("");
       }
       return combos;
@@ -1394,7 +1394,7 @@
         failOut(`Generation failed: ${err.message || err}`);
       } finally {
         genBtn.disabled = false;
-        genBtn.textContent = "Synthesize, Shuffle & Generate";
+        genBtn.textContent = "Generate";
         cancelBtn.classList.add("hidden");
         progWrap.classList.add("hidden");
         for (const el of lockables) el.disabled = el.dataset.prevDisabled === "1";

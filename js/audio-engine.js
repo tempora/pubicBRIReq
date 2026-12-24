@@ -498,13 +498,14 @@
         // Tailwind observer/layout, the dominant steady-state main cost.
         const writeMeterText = ts - (audioEngine.lastMeterTextTs || 0) >= 100;
         if (writeMeterText) audioEngine.lastMeterTextTs = ts;
-        if (meterTab === "analyze") {
+        if (meterTab !== "mushra") {
           setBar(barL, pctL); setBar(barR, pctR);
           if (writeMeterText) {
             setText(dbL, dbfsL <= -90 ? "-∞" : dbfsL.toFixed(1));
             setText(dbR, dbfsR <= -90 ? "-∞" : dbfsR.toFixed(1));
           }
-        } else if (meterTab === "live") {
+        }
+        if (meterTab === "live") {
           setBar(liveBarL, pctL); setBar(liveBarR, pctR);
           if (writeMeterText) {
             setText(liveDbL, dbfsL <= -90 ? "-∞" : dbfsL.toFixed(1));
@@ -514,8 +515,8 @@
 
         if ((peakL >= 0.99 || peakR >= 0.99) && !audioEngine.clipped) {
           audioEngine.clipped = true;
-          clipLed.className = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold bg-rose-500/40 border-rose-300/60 text-rose-100 shrink-0 transition";
-          if (liveClipLed) liveClipLed.className = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold bg-rose-500/40 border-rose-300/60 text-rose-100 shrink-0 transition cursor-pointer";
+          clipLed.className = "lg-pill px-2.5 py-1 text-[11px] tabular-nums font-bold bg-accent/40 border-accent/60 text-accent shrink-0 transition";
+          if (liveClipLed) liveClipLed.className = "lg-pill px-2.5 py-1 text-[11px] tabular-nums font-bold bg-accent/40 border-accent/60 text-accent shrink-0 transition cursor-pointer";
         }
         }
 

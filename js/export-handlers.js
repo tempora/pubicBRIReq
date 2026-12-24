@@ -82,7 +82,14 @@
 
     document.getElementById("exportPngBtn").addEventListener("click", () => {
       flushBrirAnalysis();
-      const canvas = document.getElementById("frCanvas");
+      const src = document.getElementById("frCanvas");
+      const canvas = document.createElement("canvas");
+      canvas.width = src.width;
+      canvas.height = src.height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg");
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(src, 0, 0);
       canvas.toBlob((blob) => {
         if (blob) {
           triggerDownload(blob, "MyBRIR_Frequency_Response.png");

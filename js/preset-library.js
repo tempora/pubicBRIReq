@@ -55,18 +55,18 @@
       if (!host) return;
       host.innerHTML = "";
       if (!presetLibraryState.entries.length) {
-        host.innerHTML = `<div class="text-[11px] font-mono text-slate-400 py-2 text-center">Library empty — save the current preset (with its BRIR) below.</div>`;
+        host.innerHTML = `<div class="text-[11px] tabular-nums text-mute py-2 text-center">Library empty — save the current preset with its BRIR.</div>`;
         return;
       }
       const sorted = [...presetLibraryState.entries].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       for (const entry of sorted) {
         const row = document.createElement("div");
-        row.className = "flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-2xl bg-white/[0.045] border border-white/10 text-xs";
+        row.className = "flex flex-wrap items-center gap-2 px-3 py-1.5 bg-ink/[0.045] border border-line text-xs";
         const nameEl = document.createElement("span");
-        nameEl.className = "font-medium text-white truncate";
+        nameEl.className = "font-medium text-ink truncate";
         nameEl.textContent = entry.name;
         const meta = document.createElement("span");
-        meta.className = "font-mono text-[10px] text-slate-400";
+        meta.className = "tabular-nums text-[11px] text-mute";
         const date = entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : "";
         meta.textContent = `${date}${entry.brirBlob ? " · +BRIR" : ""}${entry.presetFileName ? ` · ${entry.presetFileName}` : ""}`;
         const loadBtn = document.createElement("button");
@@ -76,7 +76,7 @@
         loadBtn.addEventListener("click", () => { loadLibraryEntry(entry.id); });
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "lg-btn px-2.5 py-1 text-[11px] text-rose-200";
+        delBtn.className = "lg-btn px-2.5 py-1 text-[11px] text-accent";
         delBtn.textContent = "Delete";
         delBtn.addEventListener("click", async () => {
           presetLibraryState.entries = presetLibraryState.entries.filter((e) => e.id !== entry.id);

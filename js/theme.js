@@ -33,7 +33,7 @@
         if (!m) m = document.querySelector('meta[name="theme-color"]');
         if (!m) return;
         const t = document.documentElement.getAttribute("data-theme");
-        const dark = "#121212", light = "#f6f5f4";
+        const dark = "#0d0e0e", light = "#efefef";
         if (t === "dark") m.content = dark;
         else if (t === "light") m.content = light;
         else m.content = window.matchMedia("(prefers-color-scheme: dark)").matches ? dark : light;
@@ -68,8 +68,6 @@
         const p = THEME_CYCLE.includes(pref) ? pref : "auto";
         btn.setAttribute("data-theme", p);
         btn.title = THEME_META[p].title;
-        const label = document.getElementById("themeToggleLabel");
-        if (label) label.textContent = THEME_META[p].label;
         for (const name of THEME_CYCLE) {
           const icon = document.getElementById("themeIcon" + name[0].toUpperCase() + name.slice(1));
           if (icon) icon.classList.toggle("hidden", name !== p);

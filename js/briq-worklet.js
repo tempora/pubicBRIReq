@@ -61,7 +61,7 @@
           return {
             wasmBytes: await resp.arrayBuffer(),
             simd,
-            processorUrl: new URL("js/briq-processor.js?v=20261224-31", document.baseURI).href
+            processorUrl: new URL("js/briq-processor.js?v=20261224-32", document.baseURI).href
           };
         })().catch((err) => {
           briqModuleError = err;

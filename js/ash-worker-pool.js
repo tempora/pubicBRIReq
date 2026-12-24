@@ -178,13 +178,13 @@ function showToast(message, type = "info", replaceId = null) {
     return;
   }
   const styles = {
-    success: "bg-emerald-500/20 border-emerald-300/45 text-emerald-100",
-    error: "bg-rose-500/[0.22] border-rose-300/45 text-rose-100",
-    warn: "bg-amber-500/[0.22] border-amber-300/45 text-amber-100",
-    info: "bg-sky-500/[0.18] border-sky-300/40 text-sky-100"
+    success: "bg-ink/10 border-ink/40 text-ink",
+    error: "bg-accent/[0.22] border-accent/45 text-accent",
+    warn: "bg-warn/[0.22] border-warn/45 text-warn",
+    info: "bg-ink/10 border-ink/40 text-ink"
   };
   const el = document.createElement("div");
-  el.className = `pointer-events-auto lg-pill px-4 py-2.5 text-xs font-medium shadow-2xl transition-all duration-300 max-w-sm ${styles[type] || styles.info}`;
+  el.className = `pointer-events-auto lg-pill px-4 py-2.5 text-xs font-medium transition-all duration-300 max-w-sm ${styles[type] || styles.info}`;
   el.style.transform = "translateY(10px) scale(0.96)";
   el.style.opacity = "0";
   el.textContent = message;
