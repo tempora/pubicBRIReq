@@ -428,7 +428,7 @@
 
     // +3 dB/oct around 1 kHz, so a -3 dB/oct (pink) signal reads flat.
     const SPECTRUM_TILT_DB = freqGrid.map((f) => 3 * Math.log2(f / 1000));
-    const SPECTRUM_SMOOTHING_MS = 80;
+    const SPECTRUM_SMOOTHING_MS = 35;
     const SPECTRUM_FALL_DB_PER_S = 70;
 
     function startSpectrumLoop() {

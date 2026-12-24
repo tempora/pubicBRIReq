@@ -11,7 +11,7 @@
      * gain_adjust 0.6237: front 0.62, side 0.44, rear 0.31, center 0.44;
      * sides/rears are pure difference signals; SUB row silent).
      * ============================================================================ */
-    const UPMIX71_ASSET_V = "20261224-41";
+    const UPMIX71_ASSET_V = "20261224-42";
     const UPMIX71_SPEAKERS = ["FL", "FR", "C", "LFE", "SL", "SR", "RL", "RR"];
     const UPMIX71_DEFAULTS = {
       FL:  { gainDb: 0.0, muted: false, azimuthDeg: -30, elevationDeg: 0 },
