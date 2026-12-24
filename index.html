@@ -21,7 +21,7 @@
   <meta name="twitter:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <link rel="icon" type="image/png" sizes="512x512" href="media/favicon.png" />
   <link rel="apple-touch-icon" href="media/favicon.png" />
-  <link rel="stylesheet" href="css/tailwind.css?v=20261224-32" />
+  <link rel="stylesheet" href="css/tailwind.css?v=20261224-33" />
   
   
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -238,7 +238,7 @@
       background: rgb(var(--c-panel));
       border-right: 1px solid var(--line);
     }
-    #sideDrawer { grid-area: 1 / 2 / 3 / 3; width: 372px; border-right: 1px solid var(--line); }
+    #sideDrawer { grid-area: 1 / 2 / 3 / 3; width: 340px; border-right: 1px solid var(--line); }
     .workspace { grid-area: 1 / 3; min-height: 0; min-width: 0; overflow: auto; }
     #analyzeGrid { overflow: hidden; }
     #bottomDrawer { grid-area: 2 / 3; height: 44dvh; border-top: 1px solid var(--line); }
@@ -328,23 +328,31 @@
 
     /* Room drawer */
     .drawer-body > [data-drawer-panel="room"] { display: flex; flex-direction: column; height: 100%; }
-    .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); }
-    .tabs button { margin-bottom: -1px; padding: 6px 0 9px; font-size: 13px; color: rgb(var(--c-ink-2)); border-bottom: 1px solid transparent; }
-    .tabs button:hover { color: rgb(var(--c-ink)); }
-    .tabs button[aria-selected="true"] { color: rgb(var(--c-ink)); border-color: rgb(var(--c-accent)); }
-    [data-room-panel] { padding-top: 14px; }
+    .room-back { align-self: flex-start; padding: 2px 0 8px; font-size: 13px; color: rgb(var(--c-ink-2)); }
+    .room-back:hover { color: rgb(var(--c-ink)); }
+    .pick { display: block; width: 100%; padding: 12px 0; text-align: left; }
+    .pick > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pick span { font-size: 12px; color: rgb(var(--c-mute)); }
+    .pick strong { font-size: 18px; font-weight: 500; transition: color 0.2s; }
+    .pick em { font-size: 12px; font-style: normal; color: rgb(var(--c-ink-2)); }
+    .pick:hover strong { color: rgb(var(--c-accent)); }
+    [data-room-panel] { padding-top: 2px; }
     [data-room-panel][hidden] { display: none !important; }
     [data-room-panel="space"] { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-    .room-find { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-bottom: 6px; }
-    .room-find > * { min-width: 0; }
-    #roomList { position: relative; flex: 1; min-height: 140px; overflow: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--line); }
+    .room-filter { display: flex; justify-content: space-between; gap: 16px; padding: 10px 10px 4px 0; font-size: 12px; color: rgb(var(--c-mute)); }
+    .room-filter .lg-input { border: 0; padding: 0; min-width: 0; color: inherit; }
+    .room-filter .lg-input:hover, .room-filter button:hover { color: rgb(var(--c-ink)); }
+    #roomSort { flex-shrink: 0; }
+    #roomSort[data-sort="asc"], #roomSort[data-sort="desc"] { color: rgb(var(--c-ink)); }
+    #ashSynthProgressWrap.is-done { display: none; }
+    #roomList { position: relative; flex: 1; min-height: 140px; overflow: auto; overscroll-behavior: contain; }
     #roomList button {
       position: relative;
       display: flex;
       width: 100%;
       gap: 12px;
       justify-content: space-between;
-      padding: 8px 10px 9px 0;
+      padding: 7px 10px 7px 0;
       font-size: 13px;
       text-align: left;
       color: rgb(var(--c-ink-2));
@@ -352,19 +360,10 @@
     #roomList button[hidden] { display: none; }
     #roomList button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #roomList button span:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; color: rgb(var(--c-mute)); }
-    /* Reverb time as the length of the row's rule */
-    #roomList button::after {
-      content: '';
-      position: absolute;
-      left: 0;
-      bottom: 0;
-      width: calc(var(--rt) * 100%);
-      height: 1px;
-      background: rgb(var(--c-ink) / 0.3);
-    }
+    #roomList small { font-size: 12px; color: rgb(var(--c-mute)); }
     #roomList button:hover { color: rgb(var(--c-ink)); }
     #roomList button[aria-selected="true"], #roomList button[aria-selected="true"] span { color: rgb(var(--c-ink)); font-weight: 600; }
-    #roomList button[aria-selected="true"]::after { height: 2px; background: rgb(var(--c-accent)); }
+    #roomList button[aria-selected="true"], #roomList button[aria-selected="true"] :is(span, small) { color: rgb(var(--c-accent)); }
     #roomList button:focus-visible { outline-offset: -1px; }
 
     #speakerMap { cursor: grab; touch-action: none; user-select: none; }
@@ -564,6 +563,10 @@
           </div>
         </div>
       </div>
+<div class="lg-slot"><div class="text-sm font-medium">Room file</div><div class="text-xs"><label class="lg-btn px-2.5 py-1 cursor-pointer" title="Load a custom room (.sofa or .wav)">
+              <input id="ashCustomRoomInput" type="file" accept=".sofa,.wav" class="hidden" />
+              <span>Upload</span>
+            </label></div></div>
 <button id="clearAllBtn" class="lg-btn text-xs mt-3" title="Unload all sources">Clear all</button>
 </div></details>
 <details class="fold" open><summary><span>Save</span></summary>
@@ -609,16 +612,17 @@
 </div>
 <div data-drawer-panel="room" hidden>
 <span id="ashSyncBadge" class="hidden">Pick a dropdown to load the ASH catalog</span>
-<div class="tabs" role="tablist" aria-label="Room settings">
-<button type="button" role="tab" data-room-tab="space" aria-selected="true">Space</button>
-<button type="button" role="tab" data-room-tab="listener" aria-selected="false">Listener</button>
-<button type="button" role="tab" data-room-tab="response" aria-selected="false">Response</button>
-<button type="button" role="tab" data-room-tab="advanced" aria-selected="false">Advanced</button>
+<button type="button" id="roomBack" class="room-back" hidden>‹ Back</button>
+<div data-room-panel="home">
+<button type="button" class="pick" data-room-open="space"><span>Room</span><strong id="pickRoom"></strong><em id="pickRoomInfo"></em></button>
+<button type="button" class="pick" data-room-open="listener"><span>Listener</span><strong id="pickListener"></strong></button>
+<button type="button" class="pick" data-room-open="speakers"><span>Speakers</span><strong id="pickAngle"></strong></button>
+<div id="speakerMap" title="Drag a speaker to move it"></div>
+<button type="button" class="lg-btn text-xs py-3" data-room-open="more">More settings</button>
 </div>
-<div data-room-panel="space">
-<div class="room-find">
-<input id="roomSearch" type="search" class="lg-input py-1.5 text-xs" placeholder="Search rooms" aria-label="Search rooms" />
-<select aria-label="Room collection" id="ashSpaceCategorySelect" class="lg-input w-full px-2.5 py-1.5 text-xs">
+<div data-room-panel="space" hidden>
+<input id="roomSearch" type="search" class="lg-input w-full py-1.5 text-sm" placeholder="Search rooms" aria-label="Search rooms" />
+<div class="room-filter"><select aria-label="Room collection" id="ashSpaceCategorySelect" class="lg-input px-2.5 py-1.5 text-xs">
               <option value="all">All Acoustic Spaces (199)</option>
               <optgroup label="By Room Type">
                 <option value="anechoic">Anechoic</option>
@@ -640,27 +644,28 @@
                 <option value="col:Low Reverberation">Low Reverberation</option>
                 <option value="col:Outdoor Spaces">Outdoor Spaces</option>
               </optgroup>
-            </select>
-</div>
-<div class="hidden"><select id="ashSpaceSelect" class="lg-input w-full px-2.5 py-1.5 text-xs font-medium">
+            </select><button type="button" id="roomSort" title="Sort by reverb time"></button></div>
+<div class="hidden"><span id="ashRoomStatusPill" class="text-[11px] tabular-nums text-mute truncate ml-auto">Anechoic / Ready</span><select id="ashSpaceSelect" class="lg-input w-full px-2.5 py-1.5 text-xs font-medium">
               <option value="AS-001">AS-001 — Audio Lab, University of Rostock (RT60 ~0.31s)</option>
             </select></div>
 <div id="roomList" role="listbox" aria-label="Rooms"></div>
 <p id="roomListEmpty" class="text-xs text-mute py-3" hidden>No room matches.</p>
-<div class="flex items-baseline gap-4 py-2.5 text-xs"><label class="lg-btn cursor-pointer" title="Load a custom room (.sofa or .wav)">
-              <input id="ashCustomRoomInput" type="file" accept=".sofa,.wav" class="hidden" />
-              <span>Load a room file</span>
-            </label><button id="ashSyncCatalogBtn" type="button" class="lg-btn" title="Refresh the ASH catalog from GitHub">Refresh catalog</button><span id="ashRoomStatusPill" class="text-[11px] tabular-nums text-mute truncate ml-auto">Anechoic / Ready</span></div>
-<div>
-            <div class="flex justify-between text-[11px] text-ink-2 mb-1">
-              <span>Direct Sound Gain (dB)</span>
-              <span id="ashDirectGainVal" class="tabular-nums text-ink font-semibold">+3.0 dB</span>
-            </div>
-            <input id="ashDirectGainSlider" aria-label="Direct sound gain (dB)" type="range" min="-10" max="10" step="0.1" value="3" class="lg-range w-full" />
-          </div>
+
+
 </div>
-<div data-room-panel="listener" class="props" hidden>
-<div id="speakerMap" title="Drag a speaker to move it"></div>
+<div data-room-panel="speakers" class="props" hidden>
+<div>
+              <label for="ashSpeakerAngleSelect" class="block text-[11px] text-ink-2 mb-1">Preset</label>
+              <select id="ashSpeakerAngleSelect" class="lg-input w-full px-2 py-1.5 text-xs tabular-nums">
+                <option value="custom">Custom</option>
+                <option value="0">±0° Mono</option>
+                <option value="15">±15° Stereo</option>
+                <option value="30" selected>±30° Stereo (ITU)</option>
+                <option value="45">±45° Stereo</option>
+                <option value="60">±60° Stereo</option>
+                <option value="90">±90° Stereo</option>
+              </select>
+            </div>
 <div class="lr"><span></span><span>Left</span><span>Right</span>
 <span>Azimuth</span><select aria-label="Left azimuth" id="ashFlAzimSelect" class="lg-input w-full px-2 py-1.5 text-xs tabular-nums">
                 <option value="0">0°</option>
@@ -694,18 +699,11 @@
               </select>
 <span>Gain, dB</span><input aria-label="Left gain, db" id="ashFlGainInput" type="number" value="0" min="-100" max="20" step="0.1" class="lg-input w-full px-2.5 py-1.5 text-right tabular-nums text-xs" /><input aria-label="Right gain, db" id="ashFrGainInput" type="number" value="0" min="-100" max="20" step="0.1" class="lg-input w-full px-2.5 py-1.5 text-right tabular-nums text-xs" />
 </div>
-<div>
-              <label for="ashSpeakerAngleSelect" class="block text-[11px] text-ink-2 mb-1">Preset</label>
-              <select id="ashSpeakerAngleSelect" class="lg-input w-full px-2 py-1.5 text-xs tabular-nums">
-                <option value="custom">Custom</option>
-                <option value="0">±0° Mono</option>
-                <option value="15">±15° Stereo</option>
-                <option value="30" selected>±30° Stereo (ITU)</option>
-                <option value="45">±45° Stereo</option>
-                <option value="60">±60° Stereo</option>
-                <option value="90">±90° Stereo</option>
-              </select>
-            </div>
+</div>
+<div data-room-panel="listener" class="props" hidden>
+
+
+
 <div>
             <label for="ashListenerTypeSelect" class="block text-[11px] text-ink-2 mb-1">Type</label>
             <select id="ashListenerTypeSelect" class="lg-input w-full px-2.5 py-1.5 text-xs">
@@ -757,7 +755,15 @@
             Ready — pick a listener or upload a .sofa
           </div>
 </div>
-<div data-room-panel="response" class="props" hidden>
+<div data-room-panel="more" class="props" hidden>
+<details class="fold" open><summary><span>Response</span></summary><div class="fold-body">
+<div class="mb-4"><div>
+            <div class="flex justify-between text-[11px] text-ink-2 mb-1">
+              <span>Direct Sound Gain (dB)</span>
+              <span id="ashDirectGainVal" class="tabular-nums text-ink font-semibold">+3.0 dB</span>
+            </div>
+            <input id="ashDirectGainSlider" aria-label="Direct sound gain (dB)" type="range" min="-10" max="10" step="0.1" value="3" class="lg-range w-full" />
+          </div></div>
 <div class="lg-subcard p-4 space-y-3">
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -872,8 +878,8 @@
             <span>Compensate roll-off (+4 dB @ 20 Hz)</span>
           </label>
         </div>
-</div>
-<div data-room-panel="advanced" class="props" hidden>
+</div></details>
+<details class="fold"><summary><span>Synthesis</span></summary><div class="fold-body">
 <div id="ashAdvancedSettings">
 
         <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 text-[11px]">
@@ -1018,7 +1024,11 @@
           </div>
         </div>
       </div>
+<div class="mt-6 text-xs"><button id="ashSyncCatalogBtn" type="button" class="lg-btn" title="Refresh the ASH catalog from GitHub">Refresh catalog</button></div>
+</div></details>
 </div>
+
+
 </div>
 <div data-drawer-panel="setup" hidden>
 <div class="space-y-4">
@@ -1169,7 +1179,6 @@
 </div>
 </div>
 <div data-drawer-panel="room" class="drawer-foot" hidden>
-<p id="roomSummary" class="text-xs text-ink-2"></p>
 <div id="ashSynthProgressWrap" class="hidden  space-y-1">
         <div class="flex items-center justify-between gap-3 text-[11px] tabular-nums">
           <span id="ashSynthStageText" class="truncate text-ink font-semibold">Initializing ASH-Toolset DSP pipeline...</span>
@@ -2092,35 +2101,35 @@
       live-routing, briq, MUSHRA studio, ASH toolset/synthesis/worker-pool,
       ui-tabs, theme, undo-redo, preset-library, upmix71
   -->
-  <script src="js/targets-and-state.js?v=20261224-32"></script>
-  <script src="js/brir-fft-and-parsers.js?v=20261224-32"></script>
-  <script src="js/calculation-engine.js?v=20261224-32"></script>
-  <script src="js/pipeline-rendering.js?v=20261224-32"></script>
-  <script src="js/peq-workbench.js?v=20261224-32"></script>
-  <script src="js/graph-rendering.js?v=20261224-32"></script>
-  <script src="js/ui-wiring.js?v=20261224-32"></script>
-  <script src="js/main-corrections.js?v=20261224-32"></script>
-  <script src="js/graph-interaction.js?v=20261224-32"></script>
-  <script src="js/export-handlers.js?v=20261224-32"></script>
-  <script src="js/audio-engine.js?v=20261224-32"></script>
-  <script src="js/audio-controls.js?v=20261224-32"></script>
-  <script src="js/live-routing.js?v=20261224-32"></script>
-  <script src="js/briq-worklet.js?v=20261224-32"></script>
-  <script src="js/mushra-loudness-and-generation.js?v=20261224-32"></script>
-  <script src="js/mushra-audition.js?v=20261224-32"></script>
-  <script src="js/ash-catalog.js?v=20261224-32"></script>
-  <script src="js/ash-toolset.js?v=20261224-32"></script>
-  <script src="js/ash-synthesis.js?v=20261224-32"></script>
-  <script src="js/ash-shared-jobs.js?v=20261224-32"></script>
-  <script src="js/ash-worker-pool.js?v=20261224-32"></script>
-  <script src="js/ash-webgpu.js?v=20261224-32"></script>
-  <script src="js/room-drawer.js?v=20261224-32"></script>
-  <script src="js/ui-tabs.js?v=20261224-32"></script>
-  <script src="js/theme.js?v=20261224-32"></script>
-  <script src="js/undo-redo.js?v=20261224-32"></script>
-  <script src="js/preset-library.js?v=20261224-32"></script>
-  <script src="js/upmix71.js?v=20261224-32"></script>
-  <script src="js/upmix71-synth.js?v=20261224-32"></script>
+  <script src="js/targets-and-state.js?v=20261224-33"></script>
+  <script src="js/brir-fft-and-parsers.js?v=20261224-33"></script>
+  <script src="js/calculation-engine.js?v=20261224-33"></script>
+  <script src="js/pipeline-rendering.js?v=20261224-33"></script>
+  <script src="js/peq-workbench.js?v=20261224-33"></script>
+  <script src="js/graph-rendering.js?v=20261224-33"></script>
+  <script src="js/ui-wiring.js?v=20261224-33"></script>
+  <script src="js/main-corrections.js?v=20261224-33"></script>
+  <script src="js/graph-interaction.js?v=20261224-33"></script>
+  <script src="js/export-handlers.js?v=20261224-33"></script>
+  <script src="js/audio-engine.js?v=20261224-33"></script>
+  <script src="js/audio-controls.js?v=20261224-33"></script>
+  <script src="js/live-routing.js?v=20261224-33"></script>
+  <script src="js/briq-worklet.js?v=20261224-33"></script>
+  <script src="js/mushra-loudness-and-generation.js?v=20261224-33"></script>
+  <script src="js/mushra-audition.js?v=20261224-33"></script>
+  <script src="js/ash-catalog.js?v=20261224-33"></script>
+  <script src="js/ash-toolset.js?v=20261224-33"></script>
+  <script src="js/ash-synthesis.js?v=20261224-33"></script>
+  <script src="js/ash-shared-jobs.js?v=20261224-33"></script>
+  <script src="js/ash-worker-pool.js?v=20261224-33"></script>
+  <script src="js/ash-webgpu.js?v=20261224-33"></script>
+  <script src="js/room-drawer.js?v=20261224-33"></script>
+  <script src="js/ui-tabs.js?v=20261224-33"></script>
+  <script src="js/theme.js?v=20261224-33"></script>
+  <script src="js/undo-redo.js?v=20261224-33"></script>
+  <script src="js/preset-library.js?v=20261224-33"></script>
+  <script src="js/upmix71.js?v=20261224-33"></script>
+  <script src="js/upmix71-synth.js?v=20261224-33"></script>
   <script>
     // Disk app-shell cache (sw.js): repeat loads serve versioned scripts /
     // WASM from Cache Storage instead of revalidating against the CDN on

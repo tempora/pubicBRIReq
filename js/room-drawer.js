@@ -1,5 +1,5 @@
 /**
- * Room drawer: tabs, room list and speaker map. The list and the map are views
+ * Room drawer: a home view, its pickers, the room list and the speaker map. The list and the map are views
  * of the existing selects; they read them and set them with a change event.
  */
 (function initRoomDrawer() {
@@ -7,19 +7,29 @@
   const spaceSelect = $("ashSpaceSelect");
   const roomSearch = $("roomSearch");
   const roomList = $("roomList");
-  const summary = $("roomSummary");
+  const sortBtn = $("roomSort");
   const map = $("speakerMap");
   const speakers = [
     { select: $("ashFlAzimSelect"), side: -1, label: "L" },
     { select: $("ashFrAzimSelect"), side: 1, label: "R" }
   ];
 
-  const tabs = Array.from(document.querySelectorAll("[data-room-tab]"));
-  function showTab(name) {
-    for (const tab of tabs) tab.setAttribute("aria-selected", String(tab.dataset.roomTab === name));
-    for (const panel of document.querySelectorAll("[data-room-panel]")) panel.hidden = panel.dataset.roomPanel !== name;
+  const panel = document.querySelector('.drawer-body > [data-drawer-panel="room"]');
+  const back = $("roomBack");
+  let view = "home";
+  function show(name) {
+    const from = view;
+    view = name;
+    back.hidden = name === "home";
+    for (const el of panel.querySelectorAll("[data-room-panel]")) el.hidden = el.dataset.roomPanel !== name;
+    panel.parentElement.scrollTop = 0;
+    syncRoom();
+    if (name === "space") roomSearch.focus();
+    else if (name !== "home") back.focus();
+    else if (from !== "home") panel.querySelector(`[data-room-open="${from}"]`).focus();
   }
-  for (const tab of tabs) tab.addEventListener("click", () => showTab(tab.dataset.roomTab));
+  for (const btn of panel.querySelectorAll("[data-room-open]")) btn.addEventListener("click", () => show(btn.dataset.roomOpen));
+  back.addEventListener("click", () => show("home"));
 
   function setSelect(select, value) {
     if (select.value === value) return;
@@ -28,26 +38,43 @@
   }
 
   // --- Room list ---
+  let shownRoom = null;
   const parseRoom = (option) => {
     const m = option.textContent.match(/^(\S+) — (.*?)(?: \(RT60 ~([\d.]+)s\))?$/);
     return { id: option.value, name: m ? m[2] : option.textContent, rt60: m && m[3] ? parseFloat(m[3]) : null };
   };
+  const SORT_KEY = "mybrirRoomSort";
+  const SORTS = { none: "RT60", asc: "RT60 ↑", desc: "RT60 ↓" };
+  let sort = "none";
+  try { if (SORTS[localStorage.getItem(SORT_KEY)]) sort = localStorage.getItem(SORT_KEY); } catch (_) {}
   function buildList() {
+    sortBtn.textContent = SORTS[sort];
+    sortBtn.dataset.sort = sort;
+    shownRoom = null;
     roomList.textContent = "";
-    for (const option of spaceSelect.options) {
-      const room = parseRoom(option);
+    const rooms = Array.from(spaceSelect.options, parseRoom);
+    if (sort !== "none") {
+      const dir = sort === "asc" ? 1 : -1;
+      // Rooms without an RT60 stay last either way.
+      rooms.sort((a, b) => (a.rt60 === null) - (b.rt60 === null) || dir * (a.rt60 - b.rt60));
+    }
+    for (const room of rooms) {
       const row = document.createElement("button");
       row.type = "button";
       row.setAttribute("role", "option");
       row.dataset.room = room.id;
       row.title = room.id;
+      const [place, ...source] = room.name.split(", ");
       const name = document.createElement("span");
-      name.textContent = room.name;
+      name.textContent = place;
+      if (source.length) {
+        const from = document.createElement("small");
+        from.textContent = `  ${source.join(", ")}`;
+        name.append(from);
+      }
       const time = document.createElement("span");
       time.textContent = room.rt60 === null ? "" : `${room.rt60.toFixed(2)} s`;
       row.append(name, time);
-      // Bar length: RT60 on a square-root scale, full width at 4 s.
-      row.style.setProperty("--rt", String(Math.min(1, Math.sqrt((room.rt60 || 0) / 4))));
       roomList.append(row);
     }
     filterList();
@@ -62,7 +89,6 @@
     }
     $("roomListEmpty").hidden = shown > 0;
   }
-  let shownRoom = null;
   function syncRoom() {
     for (const row of roomList.children) {
       const on = row.dataset.room === spaceSelect.value;
@@ -74,6 +100,12 @@
     }
   }
   roomSearch.addEventListener("input", filterList);
+  sortBtn.addEventListener("click", () => {
+    sort = { none: "asc", asc: "desc", desc: "none" }[sort];
+    try { localStorage.setItem(SORT_KEY, sort); } catch (_) {}
+    buildList();
+    if (sort !== "none") roomList.scrollTop = 0;
+  });
   roomList.addEventListener("click", (e) => {
     const row = e.target.closest("[data-room]");
     if (!row) return;
@@ -133,30 +165,38 @@
   map.addEventListener("pointermove", (e) => { if (dragged) moveSpeaker(e); });
   for (const type of ["pointerup", "pointercancel"]) map.addEventListener(type, () => { dragged = null; });
 
-  // --- What Generate will use ---
   function sync() {
     syncRoom();
     drawMap();
     const option = spaceSelect.selectedOptions[0];
+    const room = option ? parseRoom(option) : { name: "None", rt60: null };
+    const [place, ...source] = room.name.split(", ");
+    $("pickRoom").textContent = place;
+    $("pickRoomInfo").textContent = [source.join(", "), room.rt60 !== null && `${room.rt60.toFixed(2)} s`].filter(Boolean).join(" · ");
     const listener = $("ashListenerSelect").selectedOptions[0];
+    $("pickListener").textContent = $("ashListenerTypeSelect").value === "user_sofa"
+      ? "Own .sofa file"
+      : listener && listener.value ? listener.textContent.replace(/ \([^()]*\)$/, "") : "None";
+    $("ashSofaMetaBox").hidden = $("ashSofaMetaBox").textContent.trim().startsWith("NPY Loaded");
     const [l, r] = speakers.map((s) => angleOf(s.select.value, s.side));
-    summary.textContent = [
-      option && parseRoom(option).name,
-      listener && listener.value && listener.textContent,
-      l === r ? `±${l}°` : `−${l}° / +${r}°`
-    ].filter(Boolean).join(" · ");
+    $("pickAngle").textContent = l === r ? `±${l}°` : `−${l}° / +${r}°`;
   }
+
+  // The toast reports the finished time; the bar only shows while generating.
+  const stage = $("ashSynthStageText");
+  new MutationObserver(() => {
+    $("ashSynthProgressWrap").classList.toggle("is-done", stage.textContent.startsWith("Complete"));
+  }).observe(stage, { childList: true, characterData: true, subtree: true });
 
   new MutationObserver(buildList).observe(spaceSelect, { childList: true });
-  new MutationObserver(sync).observe($("ashListenerSelect"), { childList: true });
   // Undo and restore set the selects without events, then update these labels.
-  for (const id of ["ashRoomStatusPill", "ashListenerStatusPill"]) {
+  for (const id of ["ashRoomStatusPill", "ashListenerStatusPill", "ashSofaMetaBox"]) {
     new MutationObserver(sync).observe($(id), { childList: true, characterData: true, subtree: true });
   }
-  new MutationObserver(sync).observe(document.querySelector('.drawer-body > [data-drawer-panel="room"]'), { attributes: true, attributeFilter: ["hidden"] });
-  document.querySelector('.drawer-body > [data-drawer-panel="room"]').addEventListener("change", sync);
+  new MutationObserver(sync).observe($("ashListenerSelect"), { childList: true });
+  new MutationObserver(sync).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+  panel.addEventListener("change", sync);
 
-  showTab("space");
   buildList();
   sync();
 })();
