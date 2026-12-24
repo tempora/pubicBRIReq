@@ -372,12 +372,12 @@
       }
 
       // 5. Pre-APO Chain
-      if (state.visibleCurves.preEqChain) {
+      if (state.visibleCurves.preEqChain && isCurveAvailable("preEqChain")) {
         drawPolyline(comp.preApoR, P.preApo, 1.6, [6, 4]);
       }
 
       // 6. Net EQ + DSP Delta Curve
-      if (state.visibleCurves.netEqCurve) {
+      if (state.visibleCurves.netEqCurve && isCurveAvailable("netEqCurve")) {
         drawPolyline(comp.netDspL, P.netL, 1.6);
         drawPolyline(comp.netDspR, P.netR, 1.6, [4, 3]);
       }

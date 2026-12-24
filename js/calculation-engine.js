@@ -72,6 +72,25 @@
       return !!targetStage.enabled;
     }
 
+    // Whether a curve has anything to show with what is loaded now.
+    function isCurveAvailable(key) {
+      const hasApo = state.apoOverlay.filters.length > 0 || Math.abs(state.apoOverlay.preampDb) > 1e-4;
+      switch (key) {
+        case "baseIem": return state.iemLoaded;
+        case "netEqCurve": return hasApo || Boolean(state.preset);
+        case "preEqChain": return hasApo;
+        case "brirPaths": return state.brirLoaded;
+        case "surroundDf": return Boolean(state.computed?.surroundDf);
+        default: return true;
+      }
+    }
+
+    function syncGraphLegend() {
+      for (const btn of document.querySelectorAll(".legend-toggle")) {
+        btn.classList.toggle("hidden", !isCurveAvailable(btn.dataset.curve));
+      }
+    }
+
     function recalculateAll(opts = null) {
       if (brirAnalysisPending) analyzeBrirSpectraAndTelemetry();
       // Idle-cost hooks (guarded; both are defined by later scripts): bump
@@ -578,6 +597,8 @@
         targetRmseDb,
         targetMatchPct
       };
+
+      syncGraphLegend();
 
       const isChainEmpty =
         !state.iemLoaded &&

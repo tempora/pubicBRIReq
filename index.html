@@ -21,7 +21,7 @@
   <meta name="twitter:image:alt" content="MyBRIR — headphone FR, EffeTune preset, ASH BRIR synth and MUSHRA studio" />
   <link rel="icon" type="image/png" sizes="512x512" href="media/favicon.png" />
   <link rel="apple-touch-icon" href="media/favicon.png" />
-  <link rel="stylesheet" href="css/tailwind.css?v=20261224-38" />
+  <link rel="stylesheet" href="css/tailwind.css?v=20261224-39" />
   
   
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1371,9 +1371,9 @@
           <button data-curve="rightFinal" class="legend-toggle active lg-btn flex items-center gap-2"><span class="swatch" style="--sw:var(--g-right);border-top-style:solid"></span><span>Right</span></button>
           <button data-curve="baseIem" class="legend-toggle active lg-btn flex items-center gap-2"><span class="swatch" style="--sw:var(--g-base);border-top-style:dotted"></span><span>Headphone</span></button>
           <button data-curve="netEqCurve" class="legend-toggle lg-btn flex items-center gap-2 opacity-45"><span class="swatch" style="--sw:var(--g-net);border-top-style:solid"></span><span>Net EQ</span></button>
-          <button data-curve="preEqChain" class="legend-toggle lg-btn flex items-center gap-2 opacity-45"><span class="swatch" style="--sw:var(--g-pre);border-top-style:dashed"></span><span>Pre-APO (R)</span></button>
+          <button data-curve="preEqChain" class="legend-toggle lg-btn flex items-center gap-2 opacity-45"><span class="swatch" style="--sw:var(--g-pre);border-top-style:dashed"></span><span>Before APO</span></button>
           <button data-curve="brirPaths" class="legend-toggle lg-btn flex items-center gap-2 opacity-45"><span class="swatch" style="--sw:var(--g-brir);border-top-style:solid"></span><span>BRIR paths</span></button>
-          <button data-curve="surroundDf" class="legend-toggle active lg-btn flex items-center gap-2" title="Diffuse-field average of all Virtual Surround BRIR paths"><span class="swatch" style="--sw:var(--g-surr);border-top-style:solid"></span><span>Surround DF</span></button>
+          <button data-curve="surroundDf" class="legend-toggle active lg-btn flex items-center gap-2" title="Diffuse-field average of all Virtual Surround BRIR paths"><span class="swatch" style="--sw:var(--g-surr);border-top-style:solid"></span><span>Surround</span></button>
           <button data-curve="liveFft" class="legend-toggle active lg-btn flex items-center gap-2"><span class="swatch" style="--sw:var(--g-live);border-top-style:solid"></span><span>Playback</span></button>
           <span class="flex-1"></span>
           <div class="flex items-center gap-3 min-w-0">
@@ -2070,35 +2070,35 @@
       live-routing, briq, MUSHRA studio, ASH toolset/synthesis/worker-pool,
       ui-tabs, theme, undo-redo, preset-library, upmix71
   -->
-  <script src="js/targets-and-state.js?v=20261224-38"></script>
-  <script src="js/brir-fft-and-parsers.js?v=20261224-38"></script>
-  <script src="js/calculation-engine.js?v=20261224-38"></script>
-  <script src="js/pipeline-rendering.js?v=20261224-38"></script>
-  <script src="js/peq-workbench.js?v=20261224-38"></script>
-  <script src="js/graph-rendering.js?v=20261224-38"></script>
-  <script src="js/ui-wiring.js?v=20261224-38"></script>
-  <script src="js/main-corrections.js?v=20261224-38"></script>
-  <script src="js/graph-interaction.js?v=20261224-38"></script>
-  <script src="js/export-handlers.js?v=20261224-38"></script>
-  <script src="js/audio-engine.js?v=20261224-38"></script>
-  <script src="js/audio-controls.js?v=20261224-38"></script>
-  <script src="js/live-routing.js?v=20261224-38"></script>
-  <script src="js/briq-worklet.js?v=20261224-38"></script>
-  <script src="js/mushra-loudness-and-generation.js?v=20261224-38"></script>
-  <script src="js/mushra-audition.js?v=20261224-38"></script>
-  <script src="js/ash-catalog.js?v=20261224-38"></script>
-  <script src="js/ash-toolset.js?v=20261224-38"></script>
-  <script src="js/ash-synthesis.js?v=20261224-38"></script>
-  <script src="js/ash-shared-jobs.js?v=20261224-38"></script>
-  <script src="js/ash-worker-pool.js?v=20261224-38"></script>
-  <script src="js/ash-webgpu.js?v=20261224-38"></script>
-  <script src="js/room-drawer.js?v=20261224-38"></script>
-  <script src="js/ui-tabs.js?v=20261224-38"></script>
-  <script src="js/theme.js?v=20261224-38"></script>
-  <script src="js/undo-redo.js?v=20261224-38"></script>
-  <script src="js/preset-library.js?v=20261224-38"></script>
-  <script src="js/upmix71.js?v=20261224-38"></script>
-  <script src="js/upmix71-synth.js?v=20261224-38"></script>
+  <script src="js/targets-and-state.js?v=20261224-39"></script>
+  <script src="js/brir-fft-and-parsers.js?v=20261224-39"></script>
+  <script src="js/calculation-engine.js?v=20261224-39"></script>
+  <script src="js/pipeline-rendering.js?v=20261224-39"></script>
+  <script src="js/peq-workbench.js?v=20261224-39"></script>
+  <script src="js/graph-rendering.js?v=20261224-39"></script>
+  <script src="js/ui-wiring.js?v=20261224-39"></script>
+  <script src="js/main-corrections.js?v=20261224-39"></script>
+  <script src="js/graph-interaction.js?v=20261224-39"></script>
+  <script src="js/export-handlers.js?v=20261224-39"></script>
+  <script src="js/audio-engine.js?v=20261224-39"></script>
+  <script src="js/audio-controls.js?v=20261224-39"></script>
+  <script src="js/live-routing.js?v=20261224-39"></script>
+  <script src="js/briq-worklet.js?v=20261224-39"></script>
+  <script src="js/mushra-loudness-and-generation.js?v=20261224-39"></script>
+  <script src="js/mushra-audition.js?v=20261224-39"></script>
+  <script src="js/ash-catalog.js?v=20261224-39"></script>
+  <script src="js/ash-toolset.js?v=20261224-39"></script>
+  <script src="js/ash-synthesis.js?v=20261224-39"></script>
+  <script src="js/ash-shared-jobs.js?v=20261224-39"></script>
+  <script src="js/ash-worker-pool.js?v=20261224-39"></script>
+  <script src="js/ash-webgpu.js?v=20261224-39"></script>
+  <script src="js/room-drawer.js?v=20261224-39"></script>
+  <script src="js/ui-tabs.js?v=20261224-39"></script>
+  <script src="js/theme.js?v=20261224-39"></script>
+  <script src="js/undo-redo.js?v=20261224-39"></script>
+  <script src="js/preset-library.js?v=20261224-39"></script>
+  <script src="js/upmix71.js?v=20261224-39"></script>
+  <script src="js/upmix71-synth.js?v=20261224-39"></script>
   <script>
     // Disk app-shell cache (sw.js): repeat loads serve versioned scripts /
     // WASM from Cache Storage instead of revalidating against the CDN on
