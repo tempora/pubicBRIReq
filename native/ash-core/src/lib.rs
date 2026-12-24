@@ -286,7 +286,7 @@ pub extern "C" fn engine_sample_ptr() -> usize {
 
 /// `sos`: align-LP, sub-LP, HP sections back to back (`sub_ptr` 0 = no sub).
 /// `elevs`: bit per elevation index to filter now. Writes `[band level, crop
-/// index]`.
+/// index]`. With `defer_base`, call `engine_finish_base` for the crop index.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn engine_prepare(
@@ -303,6 +303,7 @@ pub extern "C" fn engine_prepare(
     crop_db: f64,
     elevs: i32,
     out_ptr: usize,
+    defer_base: i32,
 ) {
     let n = sess().engine.nfft;
     let (a, l, h) = (n32(n_align) * 5, n32(n_lp) * 5, n32(n_hp) * 5);
@@ -316,9 +317,14 @@ pub extern "C" fn engine_prepare(
             fb: fb != 0,
             fc,
         });
-        let (level, crop) = sess().engine_prepare(gain, mirror as u32, lf, sl_f64_c(fade_ptr, n), crop_db, elevs as u32);
+        let (level, crop) = sess().engine_prepare(gain, mirror as u32, lf, sl_f64_c(fade_ptr, n), crop_db, elevs as u32, defer_base != 0);
         sl_f64(out_ptr, 2).copy_from_slice(&[level, crop as f64]);
     }
+}
+
+#[no_mangle]
+pub extern "C" fn engine_finish_base(level: f64, crop_db: f64) -> usize {
+    sess().finish_base(level, crop_db)
 }
 
 /// Buffers for the calibration: 0 = cells, 1 = bases, 2 = sub.
@@ -355,6 +361,25 @@ pub extern "C" fn engine_sub_revision() -> u32 {
     sess().engine.sub_revision()
 }
 
+/// Complete the CPU cells for peak search, render and WASM calibration.
+#[no_mangle]
+pub extern "C" fn engine_filter_cells(elevs: i32) {
+    sess().engine.filter_cells(elevs as u32);
+}
+
+/// Linear map from raw HRIR to filtered samples and tail coefficients.
+/// Each input impulse gives one contiguous row for the GPU matrix product.
+#[no_mangle]
+pub extern "C" fn engine_cell_matrix(out_ptr: usize) {
+    let Some(m) = &sess().engine.model else { return };
+    let mut impulses = vec![0.0f32; HRIR * HRIR];
+    for i in 0..HRIR {
+        impulses[i * (HRIR + 1)] = 1.0;
+    }
+    let out = unsafe { sl_f32(out_ptr, HRIR * (HRIR + m.nb)) };
+    m.filter(&impulses, out);
+}
+
 /// Mode table for js/ash-webgpu.js: number of modes, then spectra
 /// `[nb][32769]` (complex) of each mode from sample 256 on, if `out_ptr`.
 #[no_mangle]
@@ -377,6 +402,17 @@ pub extern "C" fn engine_peak(dirs_ptr: usize, n_dirs: i32, crop: i32, legacy_pt
     let dirs = unsafe { sl_i32_c(dirs_ptr, n32(n_dirs) * 2) };
     let legacy = unsafe { sl_f64_c(legacy_ptr, n32(legacy_elems)) };
     sess().engine_peak(dirs, n32(crop), legacy, floor)
+}
+
+/// One non-silent input for worker convolution at engine_out_ptr().
+/// Returns the length of the common FIR at eq_ptr().
+#[no_mangle]
+pub extern "C" fn engine_render_input(elev: i32, az: i32, ear: i32, crop: i32) -> i32 {
+    let s = sess();
+    let (ei, ai, ch) = (n32(elev), n32(az), n32(ear));
+    s.engine.filter_cells(1 << ei);
+    s.chain.out = s.engine.channel(ei, ai, ch, n32(crop));
+    s.chain.eq.len() as i32
 }
 
 /// Render directions to `engine_out_ptr()`, `[dir][ear][crop]`; returns the peak.

@@ -70,23 +70,27 @@ fn main(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) w: vec3u)
         }
       }
     }
-    for (var e = 0u; e < 2u; e++) {
+    // Alternate scratch arrays between ears. The next FFT writes to the
+    // other array, so its first barrier also protects the final read here.
+    ${[0, 1].map((ear) => {
+      const [first, second] = ear ? ["B", "A"] : ["A", "B"];
+      return `    {
+      let e = ${ear}u;
       let base = ((ei * ${NAZ}u + az) * 2u + e) * R;
       var v: array<vec2f, 4>;
       for (var i = 0u; i < 4u; i++) { v[i] = t0[i] * y[base + j + 64u * i]; }
       fft4(&v);
-      for (var i = 0u; i < 4u; i++) { A[j * 4u + i] = v[i]; }
+      for (var i = 0u; i < 4u; i++) { ${first}[j * 4u + i] = v[i]; }
       workgroupBarrier();
-      for (var i = 0u; i < 4u; i++) { v[i] = cmul(A[j + 64u * i], t1[i]); }
+      for (var i = 0u; i < 4u; i++) { v[i] = cmul(${first}[j + 64u * i], t1[i]); }
       fft4(&v);
-      for (var i = 0u; i < 4u; i++) { B[o1 + 4u * i] = v[i]; }
+      for (var i = 0u; i < 4u; i++) { ${second}[o1 + 4u * i] = v[i]; }
       workgroupBarrier();
-      for (var i = 0u; i < 4u; i++) { v[i] = cmul(B[j + 64u * i], t2[i]); }
+      for (var i = 0u; i < 4u; i++) { v[i] = cmul(${second}[j + 64u * i], t2[i]); }
       fft4(&v);
-      for (var i = 0u; i < 4u; i++) { A[o2 + 16u * i] = v[i]; }
+      for (var i = 0u; i < 4u; i++) { ${first}[o2 + 16u * i] = v[i]; }
       workgroupBarrier();
-      for (var i = 0u; i < 4u; i++) { v[i] = cmul(A[j + 64u * i], t3[i]); }
-      workgroupBarrier();
+      for (var i = 0u; i < 4u; i++) { v[i] = cmul(${first}[j + 64u * i], t3[i]); }
       fft4(&v);
       for (var i = 0u; i < 4u; i++) {
         var s = v[i];
@@ -95,7 +99,8 @@ fn main(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) w: vec3u)
         if (hasBase) { s += rm[e][i]; }
         acc[i] += 3.010299956639812 * log2(max(dot(s, s), 1e-24));
       }
-    }
+    }`;
+    }).join("\n")}
   }
   for (var i = 0u; i < 4u; i++) {
     if (cj[i] > 0.0 || (r != 0u && r != 128u)) { sums[ei * ${H}u + bin[i]] = acc[i]; }
@@ -112,6 +117,30 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
   var s = 0.0;
   for (var e = 0u; e < u.elevs; e++) { s += sums[e * ${H}u + id.x] / 144.0; }
   avg[id.x] = s / f32(u.elevs);
+}`;
+
+  // Four HRIRs per invocation. Each column holds four filtered samples
+  // (the last column holds the four tail coefficients).
+  const filterWgsl = `
+@group(0) @binding(0) var<storage, read> grid: array<f32>;
+@group(0) @binding(1) var<storage, read> matrix: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> cells: array<vec4f>;
+@compute @workgroup_size(65)
+fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u) {
+  let row = 4u * w.x;
+  var a = vec4f(0.0); var b = vec4f(0.0); var c = vec4f(0.0); var d = vec4f(0.0);
+  for (var k = 0u; k < 256u; k++) {
+    let v = matrix[k * 65u + j];
+    let x = row * 256u + k;
+    a += grid[x] * v;
+    b += grid[x + 256u] * v;
+    c += grid[x + 512u] * v;
+    d += grid[x + 768u] * v;
+  }
+  cells[row * 65u + j] = a;
+  cells[(row + 1u) * 65u + j] = b;
+  cells[(row + 2u) * 65u + j] = c;
+  cells[(row + 3u) * 65u + j] = d;
 }`;
 
   function upload(data, usage = GPUBufferUsage.STORAGE) {
@@ -147,6 +176,9 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
       gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, ok: false };
       device.lost.then(() => { if (gpu && gpu.device === device) gpu = null; });
       gpu.twiddles = upload(tw);
+      gpu.filter = device.createComputePipelineAsync({
+        layout: "auto", compute: { module: device.createShaderModule({ code: filterWgsl }), entryPoint: "main" }
+      }).catch(() => null);
       // The full grid with 4 modes and a 7-sector room.
       createStaging(25 * NAZ * 2 * (NS + 4) * 4 + 7 * 16 * H);
       // 4 modes = default zero-phase crossover, 0 = no LF extension.
@@ -198,6 +230,17 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
     s.copies.push([at, target, offset, size]);
     s.used += size;
     return new Uint8Array(s.range, at, size);
+  }
+  // The exclusive queue serializes readback and the next upload. A new
+  // listener or room can overwrite the entire previous allocation.
+  function stagedBuffer(slot, key, size, fill) {
+    const prev = gpu[slot];
+    if (prev && prev.key === key) return prev.buffer;
+    if (prev && prev.buffer.size !== size) drop(slot);
+    const buffer = gpu[slot]?.buffer || scratch(size, GPUBufferUsage.COPY_DST);
+    gpu[slot] = { key, buffer };
+    fill(buffer);
+    return buffer;
   }
   function stageCopies(s, encoder) {
     if (!s.copies.length) return;
@@ -258,13 +301,13 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
   // temp)` fills `up`, `size` bytes of upload memory (0 = none), and returns the
   // shader inputs { y, cellGain, and optionally modes, room, group, sub,
   // roomGain }. `temp` marks a buffer for deletion afterwards.
-  async function averageDb(elevs, nb, size, prepare) {
+  async function averageDb(elevs, nb, size, prepare, onSubmitted) {
     const own = [];
     const temp = (b) => { own.push(b); return b; };
     try {
       const [spectrum, average] = await pipelines(nb);
       const up = size ? await staging(size) : null;
-      const { y, cellGain, modes, room, group, sub, roomGain } = prepare(up, temp);
+      const { y, cellGain, modes, room, group, sub, roomGain, filter } = prepare(up, temp);
       const uniform = new ArrayBuffer(32);
       new Float32Array(uniform)[0] = roomGain || 0;
       new Uint32Array(uniform).set([elevs, room ? 1 : 0, sub ? 1 : 0], 1);
@@ -273,16 +316,24 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
       const bSums = temp(scratch(elevs * H * 4)), bAvg = temp(scratch(H * 4));
       const result = submit(H * 4, (enc) => {
         if (up) stageCopies(up, enc);
+        if (filter) encode(enc, filter.pipeline, [filter.grid, filter.matrix, y], elevs * NAZ / 2);
         encode(enc, spectrum, [bU, y, gpu.twiddles, modes || none, room || none, group || none, sub || none, bSums], 129, elevs);
         encode(enc, average, [bU, bSums, bAvg], Math.ceil(H / 64));
         return bAvg;
       });
       if (up) stageRemap(up);
+      if (onSubmitted) {
+        result.catch(() => {});
+        try {
+          if (filter && globalThis.scheduler?.yield) await scheduler.yield();
+          onSubmitted();
+        } catch (err) { await result.catch(() => {}); throw err; }
+      }
       const avg = await result;
       if (!avg.every(Number.isFinite)) throw new Error("non-finite average");
       return Float64Array.from(avg);
     } catch (err) {
-      ["staging", "cells", "modes", "room", "sub"].forEach(drop);
+      ["staging", "cells", "modes", "room", "sub", "matrix", "raw"].forEach(drop);
       throw err;
     } finally {
       for (const b of own) b.destroy();
@@ -298,36 +349,54 @@ struct U { roomGain: f32, elevs: u32, hasRoom: u32, hasSub: u32 };
 
     // DF average (dB per bin) over the engine's cells at elevation indices
     // `eis`. `room`: see stageAshRoom.
-    calibrate({ eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
+    calibrate({ onSubmitted, rawGrid, eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
       const ex = ashMainCoreState.ex;
       const nb = ex.engine_modes(0);
       const perElev = NAZ * 2 * (NS + nb) * 4;
-      return exclusive(() => averageDb(eis.length, nb, eis.length * perElev + room.groups * 16 * H, (up, temp) => ({
-        y: cached("cells", cellsKey, () => {
-          const b = scratch(eis.length * perElev, GPUBufferUsage.COPY_DST);
-          eis.forEach((ei, k) => stageRange(up, b, k * perElev, perElev)
-            .set(new Uint8Array(ex.memory.buffer, ex.engine_ptr(0) + ei * perElev, perElev)));
-          return b;
-        }),
-        cellGain: ex.engine_scale(),
-        modes: nb ? cached("modes", JSON.stringify(hp), () => withAshMainHeap((_, heap) => {
-          const ptr = heap.out(Float32Array, nb * 2 * H);
-          ex.engine_modes(ptr);
-          return heap.read(Float32Array, ptr, nb * 2 * H);
-        })) : null,
-        room: room.groups ? cached("room", room, () => {
-          const b = scratch(room.groups * 16 * H, GPUBufferUsage.COPY_DST);
-          room.spectra.forEach((x, g) => stageRange(up, b, g * 16 * H, 16 * H).set(new Uint8Array(x.buffer, x.byteOffset, x.byteLength)));
-          return b;
-        }) : null,
-        group: temp(upload(Uint32Array.from(room.groupOfAz))),
-        sub: hasSub ? cached("sub", ex.engine_sub_revision(), () => withAshMainHeap((_, heap) => {
-          const ptr = heap.out(Float32Array, 4 * H);
-          ex.room_filter(ex.engine_ptr(2), nFft, 0, 0, 0, ptr);
-          return heap.read(Float32Array, ptr, 4 * H);
-        })) : null,
-        roomGain
-      })));
+      return exclusive(async () => {
+        const pipeline = rawGrid && nb === 4 ? await gpu.filter : null;
+        if (rawGrid && !pipeline) onSubmitted();
+        return averageDb(eis.length, nb, eis.length * perElev + room.groups * 16 * H, (up, temp) => {
+          let filter = null;
+          if (pipeline && gpu.cells?.key !== cellsKey) {
+            const grid = stagedBuffer("raw", cellsKey, rawGrid.byteLength, (b) =>
+              stageRange(up, b, 0, rawGrid.byteLength).set(new Uint8Array(rawGrid.buffer, rawGrid.byteOffset, rawGrid.byteLength)));
+            const matrix = cached("matrix", JSON.stringify(hp), () => withAshMainHeap((_, heap) => {
+              const n = NS * (NS + nb), ptr = heap.out(Float32Array, n);
+              ex.engine_cell_matrix(ptr);
+              return heap.read(Float32Array, ptr, n);
+            }));
+            filter = { pipeline, grid, matrix };
+          }
+          return {
+            filter,
+            y: stagedBuffer("cells", cellsKey, eis.length * perElev, (b) => {
+              if (filter) return;
+              const ptr = ex.engine_ptr(0);
+              const dst = stageRange(up, b, 0, eis.length * perElev);
+              if (eis.every((ei, i) => ei === i)) dst.set(new Uint8Array(ex.memory.buffer, ptr, dst.length));
+              else eis.forEach((ei, k) => dst.set(new Uint8Array(ex.memory.buffer, ptr + ei * perElev, perElev), k * perElev));
+            }),
+            cellGain: ex.engine_scale(),
+            modes: nb ? cached("modes", JSON.stringify(hp), () => withAshMainHeap((_, heap) => {
+              const ptr = heap.out(Float32Array, nb * 2 * H);
+              ex.engine_modes(ptr);
+              return heap.read(Float32Array, ptr, nb * 2 * H);
+            })) : null,
+            room: room.groups ? stagedBuffer("room", room, room.groups * 16 * H, (b) => {
+              const dst = stageRange(up, b, 0, room.groups * 16 * H);
+              room.spectra.forEach((x, g) => dst.set(new Uint8Array(x.buffer, x.byteOffset, x.byteLength), g * 16 * H));
+            }) : null,
+            group: temp(upload(Uint32Array.from(room.groupOfAz))),
+            sub: hasSub ? cached("sub", ex.engine_sub_revision(), () => withAshMainHeap((_, heap) => {
+              const ptr = heap.out(Float32Array, 4 * H);
+              ex.room_filter(ex.engine_ptr(2), nFft, 0, 0, 0, ptr);
+              return heap.read(Float32Array, ptr, 4 * H);
+            })) : null,
+            roomGain
+          };
+        }, onSubmitted);
+      });
     }
   };
 })();

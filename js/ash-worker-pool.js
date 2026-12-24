@@ -147,9 +147,16 @@ function warmAshCoreModule() {
   if (ashMainCoreState.mod || ashMainCoreState.ready) return ashMainCoreState.ready;
   return initAshMainCore();
 }
-function showToast(message, type = "info") {
+function showToast(message, type = "info", replaceId = null) {
   const container = document.getElementById("toastContainer");
   if (!container) return;
+  // Repeated generations update one notification instead of animating a stack.
+  const current = replaceId && document.getElementById(replaceId);
+  if (current && current.parentNode === container) {
+    current.textContent = message;
+    current.refresh();
+    return;
+  }
   const styles = {
     success: "bg-emerald-500/20 border-emerald-300/45 text-emerald-100",
     error: "bg-rose-500/[0.22] border-rose-300/45 text-rose-100",
@@ -166,11 +173,18 @@ function showToast(message, type = "info") {
     el.style.opacity = "1";
     el.style.transform = "translateY(0) scale(1)";
   });
-  setTimeout(() => {
-    el.style.opacity = "0";
-    el.style.transform = "translateY(8px) scale(0.96)";
-    setTimeout(() => el.remove(), 260);
-  }, 3600);
+  if (replaceId) el.id = replaceId;
+  let timer;
+  el.refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (replaceId) el.removeAttribute("id");
+      el.style.opacity = "0";
+      el.style.transform = "translateY(8px) scale(0.96)";
+      setTimeout(() => el.remove(), 260);
+    }, 3600);
+  };
+  el.refresh();
 }
 
 // Returns true once per `ms` window — callers await a UI yield when it
@@ -1406,8 +1420,14 @@ function createAshWorkerSession(maxWorkers) {
       // sums of normalize_brir_band before the fade, and the pair's interleaved
       // 65536-point half spectra if wanted. Takes over the pairs' buffers.
       filterRooms(pairs, p, hp, wantSpectra) {
+        // Structured cloning a subarray copies the whole backing buffer.
+        // Send only the transition between the constant one and zero runs.
+        let fadeStart = 0, end = p.fadeWin.length;
+        while (fadeStart < end && p.fadeWin[fadeStart] === 1) fadeStart++;
+        while (end > fadeStart && p.fadeWin[end - 1] === 0) end--;
+        const fade = p.fadeWin.slice(fadeStart, end);
         return Promise.all(pairs.map((pair, g) => ashWorkerCall(session.recs[g % session.recs.length], {
-          type: "roomFilter", pair, fade: p.fadeWin, delay: p.erDelaySmp, sos: hp ? hp.sos : [], fb: Boolean(hp && hp.fb), wantSpectra
+          type: "roomFilter", pair, fade, fadeStart, delay: p.erDelaySmp, sos: hp ? hp.sos : [], fb: Boolean(hp && hp.fb), wantSpectra
         }, undefined, [pair.buffer])));
       },
       // DF average (dB per bin) over the main-thread engine's cells at
@@ -1508,9 +1528,36 @@ async function buildAshHrirGridDatasetWorker(src, opts, session) {
   const nDirs = ASH_GRID_ELEVS.length * ASH_GRID_AZIMS.length, pairLen = 2 * ASH_TOTAL_SAMPLES_HRIR;
   if (opts.onProgress) await opts.onProgress(0, "Stage 1/6: Building HRIR grid (nearest-direction mapping)...");
   const positions = src.sourcePositions, nRecv = src.nReceivers, irLen = src.irLen;
+  const lp = designButterworthMainWasm(10000, 44100, 8, false);
+  const plan = src.fs !== 44100 ? ashResamplePlan(src.fs, 44100) : { up: 1, down: 1 };
+  if (!lp || !plan) throw new Error("ash-core unavailable (grid filters)");
+  let keep = Math.min(ASH_TOTAL_SAMPLES_HRIR, irLen);
+  if (src.fs !== 44100) keep = roundHalfEven((keep * 44100) / src.fs);
+  // The standard precompiled grid is already in elevation/azimuth order.
+  // Verify every coordinate before sending contiguous shards for alignment.
+  const fix = ashFixKindOf(ashDirFixFromUi(opts.dirFixUi));
+  if (opts.preprocessed && !fix[0] && src.irFlat instanceof Float32Array && src.nMeasurements === nDirs &&
+      ASH_GRID_ELEVS.every((el, e) => ASH_GRID_AZIMS.every((az, a) => {
+        const i = (e * ASH_GRID_AZIMS.length + a) * 3;
+        return positions[i] === az && positions[i + 1] === el;
+      }))) {
+    const flat = new Float32Array(nDirs * pairLen);
+    const recs = session.recs;
+    const per = nRecv * irLen, count = recs.length;
+    await Promise.all(recs.map(async (rec, wi) => {
+      const from = Math.floor(wi * nDirs / count), to = Math.floor((wi + 1) * nDirs / count);
+      const ir = src.irFlat.slice(from * per, to * per);
+      const { pairs } = await ashWorkerCall(rec, {
+        type: "gridPairs", ir, nRecv, irLen, keep, lp, plan, weight: null
+      }, undefined, [ir.buffer]);
+      flat.set(pairs, from * pairLen);
+    }));
+    return { flat, ctf: null };
+  }
+
   const nearest = withAshMainHeap((ex, heap) => {
     const outPtr = heap.out(Int32Array, nDirs);
-    ex.nearest_grid(heap.put(Float32Array.from(positions)), src.nMeasurements, ...ashFixKindOf(ashDirFixFromUi(opts.dirFixUi)), outPtr);
+    ex.nearest_grid(heap.put(Float32Array.from(positions)), src.nMeasurements, ...fix, outPtr);
     return heap.read(Int32Array, outPtr, nDirs);
   });
   const used = [...new Set(nearest)];
@@ -1519,11 +1566,6 @@ async function buildAshHrirGridDatasetWorker(src, opts, session) {
   const weight = new Int32Array(used.length);
   for (const m of nearest) weight[slot[m]]++;
 
-  const lp = designButterworthMainWasm(10000, 44100, 8, false);
-  const plan = src.fs !== 44100 ? ashResamplePlan(src.fs, 44100) : { up: 1, down: 1 };
-  if (!lp || !plan) throw new Error("ash-core unavailable (grid filters)");
-  let keep = Math.min(ASH_TOTAL_SAMPLES_HRIR, irLen);
-  if (src.fs !== 44100) keep = roundHalfEven((keep * 44100) / src.fs);
   const W = session.recs.length, n = used.length;
   const shards = session.recs.map((rec, wi) => ({ rec, from: Math.floor((wi * n) / W), to: Math.floor(((wi + 1) * n) / W) }))
     .filter((s) => s.to > s.from);

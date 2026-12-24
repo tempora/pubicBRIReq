@@ -851,7 +851,14 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     new Float32Array(ex.memory.buffer, p, room.length).set(room);
     new Float32Array(ex.memory.buffer, ex.engine_sample_ptr(), nfft).set(room.subarray(0, nfft).map((v) => v * 0.5));
     const S = held(Float64Array, Float64Array.from([...lp.flat, ...lp.flat, ...hp.flat])), ns = lp.sections.length;
-    ex.engine_prepare(-1.5, mirror, order ? SU.ptr : 0, FA.ptr, S.ptr, ns, ns, ns, fb, 100, -90, 1 << 12, OUT.ptr);
+    const prepare = (defer) => ex.engine_prepare(-1.5, mirror, order ? SU.ptr : 0, FA.ptr, S.ptr,
+      ns, ns, ns, fb, 100, -90, 1 << 12, OUT.ptr, defer);
+    prepare(0);
+    const [expectedLevel, expectedCrop] = OUT.read();
+    prepare(1);
+    if (OUT.read()[0] !== expectedLevel || ex.engine_finish_base(expectedLevel, -90) !== expectedCrop) {
+      throw new Error(`deferred room preparation changed level/crop: ${name}`);
+    }
     free(S);
     const level = OUT.read()[0];
     const subOut = order ? new Float32Array(ex.memory.buffer, ex.engine_ptr(2), 2 * nfft).slice() : new Float32Array(2 * nfft);
@@ -877,6 +884,10 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     ex.eq_finish(EQ.ptr, eq.length, 0, 0);
     const plan = convolveFftPlanRef(Float64Array.from(eq), 8192);
     const inputs = dirs.flatMap(([ei, az]) => [input(ei, az, 0), input(ei, az, 1)]);
+    const firLen = ex.engine_render_input(12, 6, 0, crop);
+    passed(firLen === eq.length, `worker FIR length (${name})`);
+    check(`worker input (${name})`, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), crop).slice(),
+      inputs[0].subarray(0, crop), -100);
     const refOut = inputs.flatMap((x) => {
       const y = new Float32Array(crop);
       applyBiquadRef(convolveFftPlannedRef(x.subarray(0, crop), plan).subarray(0, crop), y, { b0: 0.9, b1: 0.1, b2: 0, a1: -0.2, a2: 0.05 });
@@ -890,6 +901,16 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
 
     // Calibration sum over the same directions.
     const nb = ex.engine_modes(0), stride = 256 + nb;
+    if (nb === 4) {
+      const matrix = allocOut(Float32Array, 256 * stride);
+      ex.engine_cell_matrix(matrix.ptr);
+      const m = matrix.read(), actual = new Float32Array(stride);
+      const x = cellOf(12, 6, 0);
+      for (let k = 0; k < x.length; k++) for (let j = 0; j < stride; j++) actual[j] += x[k] * m[k * stride + j];
+      const offset = (12 * 72 + 6) * 2 * stride * 4;
+      check(`calibration matrix (${name})`, actual, new Float32Array(ex.memory.buffer, ex.engine_ptr(0) + offset, stride), -80);
+      free(matrix);
+    }
     const cells = new Float32Array(ex.memory.buffer, ex.engine_ptr(0), 3600 * stride);
     const picked = Float32Array.from(dirs.flatMap(([ei, az]) => [...cells.subarray((ei * 72 + az) * 2 * stride, (ei * 72 + az + 1) * 2 * stride)]));
     const bases = new Float32Array(ex.memory.buffer, ex.engine_ptr(1), 4 * nfft).slice();

@@ -186,6 +186,7 @@
         const earlyReflDelayMs = Math.round(clampNum(earlyReflDelayRaw, 0, 10, 0.5) * 10) / 10;
         const hrtfDfCalMode = document.getElementById("advDfCalib").value; // upstream hrtf_df_cal_mode
         const calibMethod = document.getElementById("advCalibMethod")?.value || "Min. Phase FIR - Enhanced";
+        const isParametricCalib = calibMethod.includes("Parametric");
         const calibFactorRaw = parseFloat(document.getElementById("advCalibFactor").value);
         const calibFactor = clampNum(calibFactorRaw, 0, 1, 1.0);
         const calibSmoothN = Math.trunc(clampNum(parseInt(document.getElementById("advCalibSmoothN").value, 10), 1, 48, 6));
@@ -289,7 +290,7 @@
         const prepKey = JSON.stringify([
           document.getElementById("ashDirCorrectionSelect").value, lfSuppression, suppCutoffHz, zeroPhaseSupp, hrirPreprocessed,
           gridScale, forceSym, nFft, measRt60Ms > 0, fadeStartMs, erDelaySmp, room.sectors ? null : [spkFl.azDeg, spkFr.azDeg],
-          useSub ? [lfXover, orderCrossover, fbFiltering] : null, spatialRes, tailCropDb]);
+          useSub ? [lfXover, orderCrossover, fbFiltering] : null, spatialRes, tailCropDb, isParametricCalib]);
         let prep = ashPrepared;
         if (!prep || prep.key !== prepKey || !prep.refs.every((ref, i) => ref === prepRefs[i])) {
           ashPrepared = null;
@@ -334,6 +335,14 @@
           // exported positions.
           await updateProg(34, "Stage 4/6: Integrating HRIRs and reverberation...");
           const eis = processElevs.map((e) => Math.trunc((e + 60) / 5));
+          const deferBase = Boolean(gpu && core.engine_finish_base);
+          const elevMask = eis.reduce((m, ei) => m | (1 << ei), 0);
+          // On full grids, the GPU can filter the cells for calibration
+          // while WASM prepares the same directions for render and peak.
+          // Keep the parametric optimizer on its original input trajectory.
+          const gpuCells = deferBase && !!core.engine_cell_matrix && !isParametricCalib &&
+            useSub && fbFiltering && sos[2].length === 2 &&
+            forceSym !== "Mirror Left" && forceSym !== "Mirror Right" && eis.length === ASH_GRID_ELEVS.length;
           withAshMainHeap((ex, heap) => {
             let subPtr = 0;
             if (useSub) {
@@ -347,7 +356,7 @@
             ex.engine_prepare(gridScale, forceSym === "Mirror Left" ? 1 : forceSym === "Mirror Right" ? 2 : 0,
               subPtr, heap.put(fadeWin),
               heap.put(flat), sos[0].length, sos[1].length, sos[2].length, fbFiltering ? 1 : 0, lfXover, tailCropDb,
-              eis.reduce((m, ei) => m | (1 << ei), 0), outPtr);
+              gpuCells ? 0 : elevMask, outPtr, deferBase ? 1 : 0);
             [prep.avgMagB, prep.cropIndex] = heap.read(Float64Array, outPtr, 2);
           });
 
@@ -355,12 +364,23 @@
           // WebGPU when available, otherwise in the ash-core workers.
           await updateProg(58, "Stage 5/6: Integrated DF calibration (648-dir grid)...");
           if (gpu) {
+            let pending = deferBase;
+            const finishBase = () => {
+              if (!pending) return;
+              if (gpuCells) core.engine_filter_cells(elevMask);
+              prep.cropIndex = core.engine_finish_base(prep.avgMagB, tailCropDb);
+              pending = false;
+            };
             try {
               prep.avgDb = await gpu.calibrate({
-                eis, hp, cellsKey: JSON.stringify([ashEngineHolds.gridRevision, hp, forceSym, eis]), room: roomHeld, hasSub: useSub, roomGain: roomHeld.gain / (prep.avgMagB > 0 ? prep.avgMagB : 1), nFft
+                onSubmitted: finishBase, rawGrid: gpuCells ? built.flat : null,
+                eis, hp, cellsKey: JSON.stringify([ashEngineHolds.gridRevision, hp, forceSym, eis, gpuCells]),
+                room: roomHeld, hasSub: useSub, roomGain: roomHeld.gain / (prep.avgMagB > 0 ? prep.avgMagB : 1), nFft
               });
             } catch (err) {
               console.warn("WebGPU calibration failed, using WASM:", err);
+            } finally {
+              finishBase();
             }
           }
           if (!prep.avgDb) prep.avgDb = await workers().dfCalibMean(eis, roomHeld, hp, nFft);
@@ -390,7 +410,6 @@
           if (!ctfDb) showToast("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
         }
         const adjDb = ashCtfDb(ctf, "adj");
-        const isParametricCalib = calibMethod.includes("Parametric");
         const eqParams = Float64Array.of(calibLowHz, calibHighHz, fs, calibSmoothN, Math.max(0.05, calibFactor), firLen,
           isParametricCalib ? 2 : calibMethod.includes("Simple") ? 1 : 0);
         const invCurve = withAshMainHeap((ex, heap) => {
@@ -435,11 +454,30 @@
           const out = heap.read(Float32Array, ex.engine_out_ptr(), dirs.length * 2 * cropSamples);
           return { peak, channels: Array.from({ length: dirs.length * 2 }, (_, c) => out.subarray(c * cropSamples, (c + 1) * cropSamples)) };
         });
-        const ts = render([exportDir(spkFl.elevDeg, spkFl.azDeg), exportDir(spkFr.elevDeg, spkFr.azDeg)]);
+        const directions = [exportDir(spkFl.elevDeg, spkFl.azDeg), exportDir(spkFr.elevDeg, spkFr.azDeg)];
+        // On a fresh build the pool is already running. Convolve the four
+        // outputs there while the main core searches the entire post grid.
+        const parallel = workerSession?.recs.length >= 4 && core.engine_render_input &&
+          !legacy.length && cropSamples >= 16384 && directions.every(([ei]) => ei >= 0);
+        let workerEq;
+        const renderChannel = async (c) => {
+          const [ei, ai] = directions[c >> 1];
+          const len = core.engine_render_input(ei, ai, c & 1, cropSamples);
+          const channel = new Float32Array(core.memory.buffer, core.engine_out_ptr(), cropSamples).slice();
+          // Only clone the FIR, never the entire WASM memory backing its view.
+          if (!workerEq) workerEq = new Float32Array(core.memory.buffer, core.eq_ptr(), len).slice();
+          const result = await ashWorkerCall(workerSession.recs[c], { type: "renderChannel", channel, eq: workerEq },
+            undefined, [channel.buffer]);
+          return result.channel;
+        };
+        const job = parallel ? Promise.all([0, 1, 2, 3].map(renderChannel)) : null;
+        if (job) job.catch(() => {});
+        const ts = parallel ? null : render(directions);
         let peakGlobal = withAshMainHeap((ex, heap) => {
           const dirs = Int32Array.from(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a))));
-          return ex.engine_peak(heap.put(dirs), dirs.length / 2, cropSamples, heap.put(legacy), legacy.length, ts.peak);
+          return ex.engine_peak(heap.put(dirs), dirs.length / 2, cropSamples, heap.put(legacy), legacy.length, ts ? ts.peak : 0);
         });
+        const tsChannels = job ? await job : ts.channels;
         if (!(peakGlobal > 0)) peakGlobal = 1e-12;
 
         // ---- Export scaling (upstream brir_export), float32, resample to UI rate.
@@ -451,7 +489,7 @@
           for (let i = 0; i < ch.length; i++) out[i] = ch[i] * gain;
           return exportFs !== fs ? resampleExactMainWasm(out, fs, exportFs) : out;
         };
-        const finalChs = ts.channels.map((ch, c) => exported(ch, exportScale * db2mag((c < 2 ? spkFl : spkFr).gainDb)));
+        const finalChs = tsChannels.map((ch, c) => exported(ch, exportScale * db2mag((c < 2 ? spkFl : spkFr).gainDb)));
 
         if (captureDirs) {
           const pairGainsDb = Array.isArray(opts?.capturePairGainsDb) ? opts.capturePairGainsDb : null;
@@ -488,7 +526,7 @@
           const metaBoxEl = document.getElementById("ashSofaMetaBox");
           if (metaBoxEl) {
             const p = state.brirProvenance;
-            metaBoxEl.textContent += ` | Synth: upstream@${ASH_UPSTREAM_COMMIT.slice(0, 7)} res${spatialRes} ${p.listenerKind}${p.listenerViaProxy ? " via proxy" : ""} FL(${spkFl.azDeg}°/${spkFl.elevDeg}°/${spkFl.gainDb}dB) FR(${spkFr.azDeg}°/${spkFr.elevDeg}°/${spkFr.gainDb}dB)`;
+            metaBoxEl.textContent = metaBoxEl.textContent.split(" | Synth:")[0] + ` | Synth: upstream@${ASH_UPSTREAM_COMMIT.slice(0, 7)} res${spatialRes} ${p.listenerKind}${p.listenerViaProxy ? " via proxy" : ""} FL(${spkFl.azDeg}°/${spkFl.elevDeg}°/${spkFl.gainDb}dB) FR(${spkFr.azDeg}°/${spkFr.elevDeg}°/${spkFr.gainDb}dB)`;
           }
         }
         const lSel = document.getElementById("ashListenerSelect");
@@ -505,7 +543,7 @@
         const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
         updateProg(100, `Complete: ${room.name} (${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz)`);
         if (timerTxt) timerTxt.textContent = `${elapsedSec}s (100%)`;
-        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${elapsedSec}s).`, "success");
+        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${elapsedSec}s).`, "success", "ashReadyToast");
         return captureResult;
       } catch (err) {
         console.error("ASH synthesis failed:", err);

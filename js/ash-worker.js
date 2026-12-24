@@ -160,9 +160,25 @@ async function ashWHandleWasm(m, progress) {
       awFree(ex, fA); awFree(ex, sA);
       return ashPairs(ex, ptr);
     }
+    case "renderChannel": {
+      const n = m.channel.length;
+      const x = awAlloc(ex, Float32Array, m.channel), h = awAlloc(ex, Float32Array, m.eq);
+      const out = awOut(ex, Float32Array, n);
+      try {
+        ex.convolve_f32(x.ptr, n, h.ptr, m.eq.length, out.ptr, n);
+        m.channel.set(out.read());
+        return { channel: m.channel, transfer: [m.channel.buffer] };
+      } finally {
+        awFree(ex, x); awFree(ex, h); awFree(ex, out);
+      }
+    }
     case "roomFilter": {
       const n = m.pair.length / 2;
-      const pA = awAlloc(ex, Float32Array, m.pair), fA = awAlloc(ex, Float64Array, m.fade);
+      const pA = awAlloc(ex, Float32Array, m.pair), fA = awOut(ex, Float64Array, n);
+      const fade = fA.read();
+      fade.fill(1, 0, m.fadeStart);
+      fade.set(m.fade, m.fadeStart);
+      fade.fill(0, m.fadeStart + m.fade.length);
       const sA = awAlloc(ex, Float64Array, ashFlattenSos(m.sos)), bA = awOut(ex, Float64Array, 2);
       const oA = m.wantSpectra ? awOut(ex, Float32Array, 4 * DF_HALF_W) : null;
       ex.normalize_band_db_sum(pA.ptr, 2, n, 10000, n, 44100, 600, 1400, bA.ptr);

@@ -103,7 +103,7 @@ impl Engine {
     }
 
     /// Make the cells of the elevations in `elevs` available.
-    fn filter_cells(&mut self, elevs: u32) {
+    pub fn filter_cells(&mut self, elevs: u32) {
         let stride = self.stride();
         self.cells.resize(ELEVS * AZIMS * 2 * stride, 0.0);
         self.stats.resize(ELEVS * AZIMS * 2, [0.0; 3]);
@@ -134,7 +134,7 @@ impl Engine {
     }
 
     /// EQ input of one direction and ear: base plus cell.
-    fn channel(&self, elev: usize, az: usize, ear: usize, len: usize) -> Vec<f32> {
+    pub fn channel(&self, elev: usize, az: usize, ear: usize, len: usize) -> Vec<f32> {
         let mut out = match self.base_channel(az, ear) {
             Some(ch) => self.base[ch * self.nfft..][..len.min(self.nfft)].to_vec(),
             None => Vec::new(),
@@ -157,6 +157,7 @@ impl Session {
         fade: &[f64],
         crop_db: f64,
         elevs: u32,
+        defer_base: bool,
     ) -> (f64, usize) {
         let mut e = std::mem::take(&mut self.engine);
         let nfft = e.nfft;
@@ -205,10 +206,27 @@ impl Session {
         }
         e.sub = sub;
 
+        e.scale = gain * inv;
+        if e.mirror != mirror {
+            (e.mirror, e.ready) = (mirror, 0);
+        }
+        e.filter_cells(elevs | 1 << 12);
+
+        self.engine = e;
+        let crop = if defer_base { 0 } else { self.finish_base(level, crop_db) };
+        (level, crop)
+    }
+
+    /// The GPU reads the separate room and sub spectra. Build the combined
+    /// time-domain channels and peak bounds while calibration is in flight.
+    pub fn finish_base(&mut self, level: f64, crop_db: f64) -> usize {
+        let e = &mut self.engine;
+        let nfft = e.nfft;
+        let inv = if level > 0.0 { 1.0 / level } else { 1.0 };
         e.base.clear();
         e.base_near.clear();
         e.base_blocks.clear();
-        if !e.room.is_empty() || lf.is_some() {
+        if !e.room.is_empty() || e.has_sub {
             let channels = (e.room.len() / nfft).max(2);
             e.base.resize(channels * nfft, 0.0);
             let k = (inv * e.room_gain) as f32;
@@ -227,15 +245,7 @@ impl Session {
             }
         }
 
-        e.scale = gain * inv;
-        if e.mirror != mirror {
-            (e.mirror, e.ready) = (mirror, 0);
-        }
-        e.filter_cells(elevs | 1 << 12);
-
-        let crop = crop_index(&e.channel(12, 6, 0, nfft), crop_db);
-        self.engine = e;
-        (level, crop)
+        crop_index(&e.channel(12, 6, 0, nfft), crop_db)
     }
 
     /// Largest |sample| below `crop` over `dirs` (elevation, azimuth index
