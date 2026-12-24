@@ -214,10 +214,10 @@
         pendingProg = null;
         lastProgDomAt = performance.now();
         if (progWrap) progWrap.classList.remove("hidden");
-        const sec = ((lastProgDomAt - tStart) / 1000).toFixed(1);
+        const ms = Math.round(lastProgDomAt - tStart);
         if (progBar) progBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
         if (stageTxt) stageTxt.textContent = label;
-        if (timerTxt) timerTxt.textContent = `${sec}s (${Math.round(pct)}%)`;
+        if (timerTxt) timerTxt.textContent = `${ms} ms (${Math.round(pct)}%)`;
       };
       const updateProg = async (pct, label) => {
         pendingProg = { pct, label };
@@ -625,10 +625,10 @@
           });
         }
 
-        const elapsedSec = ((performance.now() - tStart) / 1000).toFixed(2);
+        const elapsedMs = (performance.now() - tStart).toFixed(1);
         updateProg(100, `Complete: ${room.name} (${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz)`);
-        if (timerTxt) timerTxt.textContent = `${elapsedSec}s (100%)`;
-        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${elapsedSec}s).`, "success", "ashReadyToast");
+        if (timerTxt) timerTxt.textContent = `${elapsedMs} ms (100%)`;
+        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${elapsedMs} ms).`, "success", "ashReadyToast");
         return captureResult;
       } catch (err) {
         console.error("ASH synthesis failed:", err);
