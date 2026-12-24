@@ -189,6 +189,12 @@ pub extern "C" fn eq_ptr() -> usize {
     sess().chain.eq.as_ptr() as usize
 }
 
+/// Length of the FIR at `eq_ptr()`.
+#[no_mangle]
+pub extern "C" fn eq_len() -> i32 {
+    sess().chain.eq.len() as i32
+}
+
 // ---------------- HRIR grid (grid.rs) ----------------
 
 /// `[25][72]` nearest measurement indices for positions `[n][3]`.
@@ -272,6 +278,46 @@ pub extern "C" fn engine_grid_ptr() -> usize {
     e.ready = 0;
     e.grid.resize(ELEVS * AZIMS * 2 * HRIR, 0.0);
     e.grid.as_mut_ptr() as usize
+}
+
+/// Buffer `[25][72][2][256 + modes]` for grid cells high-passed by
+/// `filter_pairs`; call `engine_cells_ready` once it and `engine_stats_ptr()`
+/// are filled. After `engine_grid_ptr`.
+#[no_mangle]
+pub extern "C" fn engine_cells_alloc(sos_ptr: usize, nsec: i32, fb: i32) -> usize {
+    let e = &mut sess().engine;
+    e.set_model(unsafe { sl_f64_c(sos_ptr, n32(nsec) * 5) }, fb != 0);
+    e.alloc_cells();
+    e.cells.as_ptr() as usize
+}
+
+/// `[25][72][2][3]`: see `engine::filter_with_stats`.
+#[no_mangle]
+pub extern "C" fn engine_stats_ptr() -> usize {
+    sess().engine.stats_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn engine_cells_ready() {
+    sess().engine.ready = (1 << ELEVS) - 1;
+}
+
+/// High-pass `n` cells of 256 samples into `out_ptr`, `[n][256 + modes]`, and
+/// their stats into `stats_ptr`, `[n][3]`.
+#[no_mangle]
+pub extern "C" fn filter_pairs(src_ptr: usize, n: i32, sos_ptr: usize, nsec: i32, fb: i32, out_ptr: usize, stats_ptr: usize) {
+    let (s, n) = (sess(), n32(n));
+    unsafe {
+        let sos = sl_f64_c(sos_ptr, n32(nsec) * 5);
+        if sos.is_empty() {
+            s.cell_model = None;
+        } else if s.cell_model.as_ref().is_none_or(|m| m.key != cells::HpModel::key(sos, fb != 0)) {
+            s.cell_model = Some(cells::HpModel::new(sos, fb != 0));
+        }
+        let stride = HRIR + s.cell_model.as_ref().map_or(0, |m| m.nb);
+        let stats = std::slice::from_raw_parts_mut(stats_ptr as *mut [f32; 3], n);
+        engine::filter_with_stats(s.cell_model.as_ref(), sl_f32_c(src_ptr, n * HRIR), sl_f32(out_ptr, n * stride), stats);
+    }
 }
 
 /// Set the FFT length, azimuth groups (72 bytes) and room normalization; returns the filtered

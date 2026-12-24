@@ -26,6 +26,7 @@ function computeItuBs1770KWeightingCoeffs(ex, fs) {
 // State between tasks (the DSP state itself lives in the WASM core).
 const ashW = {
   nPairs: 0, // resident measurements (gridPairs)
+  channel: null, // input for renderChannel (renderInput)
   ctfRef: null // {nCh} staged by setCtfRef
 };
 
@@ -134,7 +135,7 @@ async function ashWHandleWasm(m, progress) {
     case "ping": return {};
     case "reset": {
       try { ex.init(); } catch (_) {}
-      ashW.ctfRef = null;
+      ashW.ctfRef = ashW.channel = null;
       return {};
     }
     // Peak-align the measurements in `ir`; they stay resident for gridFinish.
@@ -161,14 +162,19 @@ async function ashWHandleWasm(m, progress) {
       awFree(ex, fA); awFree(ex, sA);
       return ashPairs(ex, ptr);
     }
+    case "renderInput": {
+      ashW.channel = m.channel;
+      return {};
+    }
     case "renderChannel": {
-      const n = m.channel.length;
-      const x = awAlloc(ex, Float32Array, m.channel), h = awAlloc(ex, Float32Array, m.eq);
+      const channel = ashW.channel, n = channel.length;
+      ashW.channel = null;
+      const x = awAlloc(ex, Float32Array, channel), h = awAlloc(ex, Float32Array, m.eq);
       const out = awOut(ex, Float32Array, n);
       try {
         ex.convolve_f32(x.ptr, n, h.ptr, m.eq.length, out.ptr, n);
-        m.channel.set(out.read());
-        return { channel: m.channel, transfer: [m.channel.buffer] };
+        channel.set(out.read());
+        return { channel, transfer: [channel.buffer] };
       } finally {
         awFree(ex, x); awFree(ex, h); awFree(ex, out);
       }

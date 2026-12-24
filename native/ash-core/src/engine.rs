@@ -133,17 +133,32 @@ impl Engine {
                 }
                 &row[..]
             };
-            match &self.model {
-                Some(m) => m.filter(src, dst),
-                None => dst.copy_from_slice(src),
-            }
-            let stats = &mut self.stats[elev * AZIMS * 2..];
-            for (y, st) in dst.chunks_exact(stride).zip(stats) {
-                let l2 = |y: &[f32]| l2_norm(y) as f32;
-                *st = [max_abs_f32(&y[..HRIR]), energy(&y[..HRIR]).sqrt() as f32, l2(&y[HRIR..])];
-            }
+            filter_with_stats(self.model.as_ref(), src, dst, &mut self.stats[elev * AZIMS * 2..]);
         }
         self.ready |= elevs;
+    }
+
+    /// The model of the high-pass `hp` (empty = none).
+    pub fn set_model(&mut self, hp: &[f64], fb: bool) {
+        if hp.is_empty() {
+            if self.model.take().is_some() {
+                self.ready = 0;
+            }
+        } else if self.model.as_ref().is_none_or(|m| m.key != HpModel::key(hp, fb)) {
+            self.model = Some(HpModel::new(hp, fb));
+            self.ready = 0;
+        }
+    }
+
+    /// Buffers for cells (and their stats) that are filtered elsewhere.
+    pub fn alloc_cells(&mut self) {
+        (self.mirror, self.ready) = (0, 0);
+        self.cells.resize(ELEVS * AZIMS * 2 * self.stride(), 0.0);
+        self.stats.resize(ELEVS * AZIMS * 2, [0.0; 3]);
+    }
+
+    pub fn stats_ptr(&self) -> usize {
+        self.stats.as_ptr() as usize
     }
 
     /// EQ input of one direction and ear: base plus cell.
@@ -174,17 +189,7 @@ impl Session {
     ) -> (f64, usize) {
         let mut e = std::mem::take(&mut self.engine);
         let nfft = e.nfft;
-        match &lf {
-            Some(lf) if e.model.as_ref().is_none_or(|m| m.key != HpModel::key(lf.hp, lf.fb)) => {
-                e.model = Some(HpModel::new(lf.hp, lf.fb));
-                e.ready = 0;
-            }
-            None if e.model.is_some() => {
-                e.model = None;
-                e.ready = 0;
-            }
-            _ => {}
-        }
+        e.set_model(lf.as_ref().map_or(&[], |lf| lf.hp), lf.as_ref().is_some_and(|lf| lf.fb));
 
         // Reference: elevation 0, azimuth 30, left ear, unfiltered. Its level is
         // the mean magnitude over 50-180 Hz.
@@ -499,6 +504,18 @@ impl Session {
             out.iter_mut().zip(&part).for_each(|(o, p)| *o += p);
         }
         self.df_soa = Some(st);
+    }
+}
+
+/// Cells `[n][256]` -> `[n][256 + nb]` and, per cell, max |x|, L2 of samples
+/// < 256 and L2 of the rest.
+pub fn filter_with_stats(model: Option<&HpModel>, src: &[f32], dst: &mut [f32], stats: &mut [[f32; 3]]) {
+    match model {
+        Some(m) => m.filter(src, dst),
+        None => dst.copy_from_slice(src),
+    }
+    for (y, st) in dst.chunks_exact(HRIR + model.map_or(0, |m| m.nb)).zip(stats) {
+        *st = [max_abs_f32(&y[..HRIR]), energy(&y[..HRIR]).sqrt() as f32, l2_norm(&y[HRIR..]) as f32];
     }
 }
 

@@ -86,9 +86,9 @@
 
     // Build a new grid and room in shared memory, as far as the page and the
     // datasets allow; ashHrirGridFlat and stageAshRoom then find them ready.
-    // Finished parts go into WebGPU's upload memory meanwhile. `cellsKeyOf()` is
-    // the key of the raw grid there, null if WebGPU does not take it.
-    async function buildAshShared(gpu, cellsKeyOf, sofa, gridOpts, room, p, hp, spectra, workers) {
+    // Finished parts go into WebGPU's upload memory meanwhile; `cellsKeyOf()` is
+    // the key of the cells there, null if it does not take the full grid.
+    async function buildAshShared(gpu, cellsKeyOf, mirrored, sofa, gridOpts, room, p, hp, spectra, workers) {
       if (!ashSharedControl()) return;
       const cached = ashGridCache, gridKey = ashGridKey(gridOpts);
       const newGrid = !(cached && cached.src === sofa && cached.key === gridKey);
@@ -100,12 +100,12 @@
       // No await from here on: the engine's buffers are being rewritten.
       const finishRoom = newRoom && postAshSharedRoom(room, p, hp, spectra);
       if (finishRoom) ashEngineHolds.room = null;
-      const finishGrid = newGrid && postAshSharedGrid(sofa, gridOpts);
+      const finishGrid = newGrid && postAshSharedGrid(sofa, gridOpts, hp, mirrored);
       if (finishGrid) ashGridCache = ashEngineHolds.grid = null;
       if (!finishRoom && !finishGrid) return;
-      const sendGrid = finishGrid && cellsKeyOf();
+      const sendGrid = finishGrid && finishGrid.ptr && cellsKeyOf();
       const upload = gpu && gpu.openUpload(sendGrid ? finishGrid.bytes : 0, finishRoom ? finishRoom.bytes : 0);
-      const parts = { [ASH_JOB_SLOTS.grid]: sendGrid && [finishGrid, upload?.grid], [ASH_JOB_SLOTS.room]: finishRoom && [finishRoom, upload?.room] };
+      const parts = { [ASH_JOB_SLOTS.grid]: sendGrid && [finishGrid, upload?.cells], [ASH_JOB_SLOTS.room]: finishRoom && [finishRoom, upload?.room] };
       const copyPart = (slot, i) => {
         if (!parts[slot]) return;
         const [{ ptr, bytes, jobBytes }, dst] = parts[slot], at = i * jobBytes;
@@ -125,7 +125,7 @@
         ashEngineHolds.gridRevision++;
       }
       if (upload && (sendGrid || finishRoom)) {
-        upload.send({ cellsKey: sendGrid ? cellsKeyOf() : null, hp, room: finishRoom ? ashEngineHolds.room : null });
+        upload.send({ cellsKey: sendGrid ? cellsKeyOf() : null, room: finishRoom ? ashEngineHolds.room : null });
         // Commands leave the page only once it returns to the event loop.
         if (globalThis.scheduler?.yield) await scheduler.yield();
       }
@@ -350,6 +350,45 @@
         const postGrid = ashPostGrid(spatialRes);
         const dfHalf = 32769;
 
+        // Legacy local-only room targets (not in upstream ROOM_TARGETS)
+        const legacyEqBiquads = [];
+        if (roomTarget === "bk1974") {
+          legacyEqBiquads.push(computeBiquadCoeffs("ls", 120, 2.5, 0.707, fs));
+          legacyEqBiquads.push(computeBiquadCoeffs("hs", 4000, -2.0, 0.45, fs));
+        } else if (roomTarget === "tilt1db") {
+          legacyEqBiquads.push(computeBiquadCoeffs("ls", 250, 3.0, 0.45, fs));
+          legacyEqBiquads.push(computeBiquadCoeffs("hs", 4000, -3.0, 0.45, fs));
+        }
+
+        const cellOf = (elev, az) => [Math.trunc((elev + 60) / 5), Math.trunc(az / 5)];
+        const exportDir = (elev, az) => {
+          const [ei, ai] = cellOf(elev, az);
+          return [postGrid.elevs.includes(elev) && postGrid.azims.includes(ai * 5) ? ei : -1, ai];
+        };
+        const legacy = Float64Array.from(legacyEqBiquads.flatMap((q) => [q.b0, q.b1, q.b2, q.a1, q.a2]));
+        const directions = [exportDir(spkFl.elevDeg, spkFl.azDeg), exportDir(spkFr.elevDeg, spkFr.azDeg)];
+        // Crop length from the post-LF LL sample (upstream order).
+        const cropFor = (cropIndex) => {
+          const outMax = Math.min(measRt60Ms <= 0 ? 512 : measRt60Ms <= 400 ? 33075 : measRt60Ms <= 1250 ? 64500 : measRt60Ms <= 1500 ? 99225 : 127890,
+            Math.max(nFft, 4000));
+          return Math.min(cropIndex < 2000 || cropIndex > outMax ? outMax : cropIndex, maxOutLen);
+        };
+        // On a fresh build the pool is already running and convolves the four
+        // outputs while the main core searches the post grid. The channels
+        // before the EQ go out as soon as the engine has them.
+        let outputsSent = false;
+        const sendOutputs = (crop) => {
+          if (outputsSent || !(workerSession?.recs.length >= 4) || !core.engine_render_input ||
+            legacy.length || crop < 16384 || !directions.every(([ei]) => ei >= 0)) return;
+          outputsSent = true;
+          for (let c = 0; c < 4; c++) {
+            const [ei, ai] = directions[c >> 1];
+            core.engine_render_input(ei, ai, c & 1, crop);
+            const channel = new Float32Array(core.memory.buffer, core.engine_out_ptr(), crop).slice();
+            ashWorkerCall(workerSession.recs[c], { type: "renderInput", channel }, undefined, [channel.buffer]).catch(() => {});
+          }
+        };
+
         // Everything up to the DF average depends only on these inputs; when
         // none changed since the last generation, only the EQ design, peak
         // and export below run again.
@@ -396,7 +435,8 @@
             useSub && fbFiltering && sos[2].length === 2 &&
             forceSym !== "Mirror Left" && forceSym !== "Mirror Right" && eis.length === ASH_GRID_ELEVS.length;
           const cellsKey = () => JSON.stringify([ashEngineHolds.gridRevision, hp, forceSym, eis, gpuCells]);
-          await buildAshShared(gpu, () => (gpuCells ? cellsKey() : null), sofa, gridOpts, ...roomArgs);
+          const mirrored = forceSym === "Mirror Left" || forceSym === "Mirror Right";
+          await buildAshShared(gpu, () => (eis.length === ASH_GRID_ELEVS.length ? cellsKey() : null), mirrored, sofa, gridOpts, ...roomArgs);
           const stagedRoom = stageAshRoom(...roomArgs);
           stagedRoom.catch(() => {});
           const [built, roomHeld] = await Promise.all([
@@ -442,6 +482,7 @@
               if (gpuCells) core.engine_filter_cells(elevMask);
               prep.cropIndex = core.engine_finish_base(prep.avgMagB, tailCropDb);
               pending = false;
+              sendOutputs(cropFor(prep.cropIndex));
             };
             try {
               prep.avgDb = await gpu.calibrate({
@@ -459,15 +500,8 @@
           ashPrepared = prep;
         }
         const { ctf, avgMagB } = prep;
-
-        // ---- Crop length from the post-LF LL sample (upstream order)
-        let cropSamples = prep.cropIndex;
-        {
-          let outMax = measRt60Ms <= 0 ? 512 : measRt60Ms <= 400 ? 33075 : measRt60Ms <= 1250 ? 64500 : measRt60Ms <= 1500 ? 99225 : 127890;
-          if (outMax > nFft) outMax = Math.max(nFft, 4000);
-          if (cropSamples < 2000 || cropSamples > outMax) cropSamples = outMax;
-          if (cropSamples > maxOutLen) cropSamples = maxOutLen;
-        }
+        const cropSamples = cropFor(prep.cropIndex);
+        sendOutputs(cropSamples);
 
         // ---- EQ FIR: DF average -> level ends -> 1/12- and 1/N-octave
         // smoothing -> inverse -> minimum phase -> target/ear/loudness FIRs.
@@ -495,16 +529,6 @@
           withAshMainHeap((ex, heap) => ex.eq_finish(heap.put(base), base.length, heap.put(targetFir), targetFir.length));
         }
 
-        // Legacy local-only room targets (not in upstream ROOM_TARGETS)
-        const legacyEqBiquads = [];
-        if (roomTarget === "bk1974") {
-          legacyEqBiquads.push(computeBiquadCoeffs("ls", 120, 2.5, 0.707, fs));
-          legacyEqBiquads.push(computeBiquadCoeffs("hs", 4000, -2.0, 0.45, fs));
-        } else if (roomTarget === "tilt1db") {
-          legacyEqBiquads.push(computeBiquadCoeffs("ls", 250, 3.0, 0.45, fs));
-          legacyEqBiquads.push(computeBiquadCoeffs("hs", 4000, -3.0, 0.45, fs));
-        }
-
         // ---- Apply EQ to the exported directions (upstream: convolve the
         // crop-length slice, crop to crop_samples), then max_amp over the
         // exact post-process grid. Upstream apply_eq_to_brirs zeroes every
@@ -514,37 +538,19 @@
         // Opt-in multi-direction capture (js/upmix71-synth.js surround set):
         // each extra direction runs the same per-pair chain at 0 dB pair gain.
         await updateProg(84, "Stage 6/6: Applying EQ chain & export scaling...");
-        const cellOf = (elev, az) => [Math.trunc((elev + 60) / 5), Math.trunc(az / 5)];
-        const exportDir = (elev, az) => {
-          const [ei, ai] = cellOf(elev, az);
-          return [postGrid.elevs.includes(elev) && postGrid.azims.includes(ai * 5) ? ei : -1, ai];
-        };
-        const legacy = Float64Array.from(legacyEqBiquads.flatMap((q) => [q.b0, q.b1, q.b2, q.a1, q.a2]));
         // Channels [dir][ear], unscaled, with their peak.
         const render = (dirs) => withAshMainHeap((ex, heap) => {
           const peak = ex.engine_render(heap.put(Int32Array.from(dirs.flat())), dirs.length, cropSamples, heap.put(legacy), legacy.length);
           const out = heap.read(Float32Array, ex.engine_out_ptr(), dirs.length * 2 * cropSamples);
           return { peak, channels: Array.from({ length: dirs.length * 2 }, (_, c) => out.subarray(c * cropSamples, (c + 1) * cropSamples)) };
         });
-        const directions = [exportDir(spkFl.elevDeg, spkFl.azDeg), exportDir(spkFr.elevDeg, spkFr.azDeg)];
-        // On a fresh build the pool is already running. Convolve the four
-        // outputs there while the main core searches the entire post grid.
-        const parallel = workerSession?.recs.length >= 4 && core.engine_render_input &&
-          !legacy.length && cropSamples >= 16384 && directions.every(([ei]) => ei >= 0);
-        let workerEq;
-        const renderChannel = async (c) => {
-          const [ei, ai] = directions[c >> 1];
-          const len = core.engine_render_input(ei, ai, c & 1, cropSamples);
-          const channel = new Float32Array(core.memory.buffer, core.engine_out_ptr(), cropSamples).slice();
+        const job = outputsSent && (() => {
           // Only clone the FIR, never the entire WASM memory backing its view.
-          if (!workerEq) workerEq = new Float32Array(core.memory.buffer, core.eq_ptr(), len).slice();
-          const result = await ashWorkerCall(workerSession.recs[c], { type: "renderChannel", channel, eq: workerEq },
-            undefined, [channel.buffer]);
-          return result.channel;
-        };
-        const job = parallel ? Promise.all([0, 1, 2, 3].map(renderChannel)) : null;
+          const eq = new Float32Array(core.memory.buffer, core.eq_ptr(), core.eq_len()).slice();
+          return Promise.all([0, 1, 2, 3].map(async (c) => (await ashWorkerCall(workerSession.recs[c], { type: "renderChannel", eq })).channel));
+        })();
         if (job) job.catch(() => {});
-        const ts = parallel ? null : render(directions);
+        const ts = outputsSent ? null : render(directions);
         let peakGlobal = withAshMainHeap((ex, heap) => {
           const n = postGrid.elevs.length * postGrid.azims.length;
           const dirs = ashKeep("peakDirs", [spatialRes], 8 * n, (ptr) =>

@@ -43,6 +43,8 @@ pub struct Session {
     /// Main-thread chain state (chain.rs).
     pub chain: crate::chain::Chain,
     pub engine: crate::engine::Engine,
+    /// High-pass of the last `filter_pairs`.
+    pub cell_model: Option<crate::cells::HpModel>,
     // Reusable hot-loop scratch
     pub sos_scratch: Vec<f32>,
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -64,6 +66,7 @@ impl Default for Session {
             pairs: Vec::new(),
             chain: Default::default(),
             engine: Default::default(),
+            cell_model: None,
             sos_scratch: Vec::new(),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             df_soa: None,

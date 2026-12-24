@@ -1455,19 +1455,27 @@ function postAshSharedRoom(room, p, hp, wantSpectra) {
 }
 
 // The same for a precompiled grid: its result is a view of the engine's grid.
-function postAshSharedGrid(sofa, opts) {
+// The workers also run the LF high-pass `hp`, unless `mirrored` cells are heard.
+function postAshSharedGrid(sofa, opts, hp, mirrored) {
   if (!ashSharedControl() || sofa.fs !== 44100 || !ashIsStandardGrid(sofa, opts)) return null;
   const src = ashSharedGridSource(sofa), lp = designButterworthMainWasm(10000, 44100, 8, false);
   if (!src || !lp) return null;
   const ex = ashMainCoreState.ex, dirs = sofa.nMeasurements, perJob = 24;
   const lpPtr = ashJobBuffer(ex, ashShared.buffers, "gridLp", lp.length * 40);
   new Float64Array(ex.memory.buffer, lpPtr, lp.length * 5).set(lp.flatMap((s) => [s.b0, s.b1, s.b2, s.a1, s.a2]));
-  const dst = ex.engine_grid_ptr();
+  const dst = ex.engine_grid_ptr(), hpSec = hp ? hp.sos.length : 0, fb = hp && hp.fb ? 1 : 0;
+  const hpPtr = ashJobBuffer(ex, ashShared.buffers, "gridHp", Math.max(8, hpSec * 40));
+  if (hpSec) new Float64Array(ex.memory.buffer, hpPtr, hpSec * 5).set(hp.sos.flatMap((s) => [s.b0, s.b1, s.b2, s.a1, s.a2]));
+  const cells = mirrored ? 0 : ex.engine_cells_alloc(hpPtr, hpSec, fb), stride = 256 + ex.engine_modes(0);
   postAshSharedJobs(ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, {
-    src, dirs, perJob, nRecv: sofa.nReceivers, irLen: sofa.irLen, keep: Math.min(ASH_TOTAL_SAMPLES_HRIR, sofa.irLen), lp: lpPtr, nSec: lp.length, dst
+    src, dirs, perJob, nRecv: sofa.nReceivers, irLen: sofa.irLen, keep: Math.min(ASH_TOTAL_SAMPLES_HRIR, sofa.irLen), lp: lpPtr, nSec: lp.length, dst,
+    cells, stride, stats: cells ? ex.engine_stats_ptr() : 0, hp: hpPtr, hpSec, fb
   }, Math.ceil(dirs / perJob));
-  const finish = () => ({ flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null });
-  return Object.assign(finish, { ptr: dst, bytes: dirs * 2048, jobBytes: perJob * 2048 });
+  const finish = () => {
+    if (cells) ex.engine_cells_ready();
+    return { flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null };
+  };
+  return Object.assign(finish, { ptr: cells, bytes: cells ? dirs * 8 * stride : 0, jobBytes: perJob * 8 * stride });
 }
 
 // Workers hold one session's grid/room/EQ state, so concurrent sessions (a

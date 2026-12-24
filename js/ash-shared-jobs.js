@@ -15,7 +15,7 @@ const ASH_JOB_FLAGS = { [ASH_JOB_SLOTS.room]: 80, [ASH_JOB_SLOTS.grid]: 144 };
 const ASH_JOB_CTL_WORDS = 144 + 256;
 const ASH_JOB_CLOSED = 1 << 30; // "next job" of a slot without a batch
 const ASH_ROOM_ARGS = ["src", "srcLen", "nFft", "dst", "spec", "sample", "sampleGroup", "sums", "fade", "fadeLen", "fadeStart", "delay", "sos", "nSec", "fb"];
-const ASH_GRID_ARGS = ["src", "dirs", "perJob", "nRecv", "irLen", "keep", "lp", "nSec", "dst"];
+const ASH_GRID_ARGS = ["src", "dirs", "perJob", "nRecv", "irLen", "keep", "lp", "nSec", "dst", "cells", "stride", "stats", "hp", "hpSec", "fb"];
 
 function ashJobArgs(ctl, slot, names) {
   return Object.fromEntries(names.map((k, i) => [k, ctl[slot + 4 + i]]));
@@ -59,6 +59,14 @@ function ashGridJob(ex, own, shared, a, j) {
   new Float64Array(mem, lp, 5 * a.nSec).set(new Float64Array(shared, a.lp, 5 * a.nSec));
   ex.align_pairs(ir, n, a.nRecv, a.irLen, a.keep, lp, a.nSec, out);
   new Float32Array(shared, a.dst + 4 * from * 512, n * 512).set(new Float32Array(mem, out, n * 512));
+  if (!a.cells) return;
+  const hp = ashJobBuffer(ex, own, "hp", 40 * a.hpSec), stats = ashJobBuffer(ex, own, "stats", 24 * a.perJob);
+  const cells = ashJobBuffer(ex, own, "cells", 8 * a.perJob * a.stride);
+  // Building the filter's model may have grown the memory.
+  new Float64Array(ex.memory.buffer, hp, 5 * a.hpSec).set(new Float64Array(shared, a.hp, 5 * a.hpSec));
+  ex.filter_pairs(out, 2 * n, hp, a.hpSec, a.fb, cells, stats);
+  new Float32Array(shared, a.cells + 8 * from * a.stride, 2 * n * a.stride).set(new Float32Array(ex.memory.buffer, cells, 2 * n * a.stride));
+  new Float32Array(shared, a.stats + 24 * from, 6 * n).set(new Float32Array(ex.memory.buffer, stats, 6 * n));
 }
 
 // Claim and run jobs until every slot is empty, calling `between` after each.
