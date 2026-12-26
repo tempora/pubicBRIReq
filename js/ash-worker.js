@@ -174,7 +174,7 @@ async function ashWHandleWasm(m, progress) {
       try {
         ex.convolve_f32(x.ptr, n, h.ptr, m.eq.length, out.ptr, n);
         channel.set(out.read());
-        return { channel, transfer: [channel.buffer] };
+        return { channel, peak: ex.engine_channel_peak(out.ptr, n), transfer: [channel.buffer] };
       } finally {
         awFree(ex, x); awFree(ex, h); awFree(ex, out);
       }

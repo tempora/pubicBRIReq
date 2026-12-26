@@ -12,6 +12,7 @@
       ashReuseTimer = setTimeout(() => {
         if (ashGenerating) { scheduleAshReuseRelease(); return; }
         ashPrepared = ashTargetFirCache = null;
+        ashMainCoreState.ex?.engine_release_inputs();
         ashEngineHolds.grid = ashEngineHolds.room = null;
         releaseAshDatasetCaches();
         releaseAshSharedSources();
@@ -518,14 +519,30 @@
         const adjDb = ashCtfDb(ctf, "adj");
         const eqParams = Float64Array.of(calibLowHz, calibHighHz, fs, calibSmoothN, Math.max(0.05, calibFactor), firLen,
           isParametricCalib ? 2 : calibMethod.includes("Simple") ? 1 : 0);
-        const invCurve = withAshMainHeap((ex, heap) => {
-          const invPtr = isParametricCalib ? heap.out(Float64Array, dfHalf) : 0;
-          ex.eq_design(heap.put(prep.avgDb), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0,
-            ctfDb ? heap.put(ctfDb) : 0, heap.put(targetFir), targetFir.length, invPtr);
-          return isParametricCalib ? heap.read(Float64Array, invPtr, dfHalf) : null;
-        });
-        if (isParametricCalib) {
-          const base = Float32Array.from(await workers().buildParametricEq(invCurve, calibLowHz, calibHighHz));
+        // Keep the calibration FIR before target convolution. A target edit
+        // needs neither the minimum-phase transforms nor another LM fit.
+        let calibration = prep.calibration;
+        if (!calibration || calibration.adjDb !== adjDb || calibration.ctfDb !== ctfDb ||
+            !eqParams.every((v, i) => v === calibration.params[i])) {
+          const designed = withAshMainHeap((ex, heap) => {
+            const invPtr = isParametricCalib ? heap.out(Float64Array, dfHalf) : 0;
+            ex.eq_design(heap.put(prep.avgDb), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0,
+              ctfDb ? heap.put(ctfDb) : 0, 0, 0, invPtr);
+            return isParametricCalib ? heap.read(Float64Array, invPtr, dfHalf)
+              : heap.read(Float32Array, ex.eq_ptr(), ex.eq_len());
+          });
+          const base = isParametricCalib
+            ? Float32Array.from(await workers().buildParametricEq(designed, calibLowHz, calibHighHz))
+            : designed;
+          calibration = prep.calibration = { params: eqParams, adjDb, ctfDb, base };
+        }
+        // A capture can request arbitrary directions and needs the FIR in
+        // the core even on a stereo hit. Never key by a WASM heap address.
+        const renderKey = JSON.stringify([cropSamples, directions, legacyEqBiquads]);
+        const last = calibration.stereo;
+        const hit = last && last.targetFir === targetFir && last.key === renderKey && !outputsSent;
+        if (!hit || last.workerFloor != null || captureDirs) {
+          const { base } = calibration;
           withAshMainHeap((ex, heap) => ex.eq_finish(heap.put(base), base.length, heap.put(targetFir), targetFir.length));
         }
 
@@ -544,32 +561,59 @@
           const out = heap.read(Float32Array, ex.engine_out_ptr(), dirs.length * 2 * cropSamples);
           return { peak, channels: Array.from({ length: dirs.length * 2 }, (_, c) => out.subarray(c * cropSamples, (c + 1) * cropSamples)) };
         });
-        const job = outputsSent && (() => {
-          // Only clone the FIR, never the entire WASM memory backing its view.
-          const eq = new Float32Array(core.memory.buffer, core.eq_ptr(), core.eq_len()).slice();
-          return Promise.all([0, 1, 2, 3].map(async (c) => (await ashWorkerCall(workerSession.recs[c], { type: "renderChannel", eq })).channel));
-        })();
-        if (job) job.catch(() => {});
-        const ts = outputsSent ? null : render(directions);
-        let peakGlobal = withAshMainHeap((ex, heap) => {
+        const gridPeak = (floor) => withAshMainHeap((ex, heap) => {
           const n = postGrid.elevs.length * postGrid.azims.length;
           const dirs = ashKeep("peakDirs", [spatialRes], 8 * n, (ptr) =>
             new Int32Array(ex.memory.buffer, ptr, 2 * n).set(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a)))));
-          return ex.engine_peak(dirs, n, cropSamples, heap.put(legacy), legacy.length, ts ? ts.peak : 0);
+          return ex.engine_peak(dirs, n, cropSamples, heap.put(legacy), legacy.length, floor);
         });
-        const tsChannels = job ? await job : ts.channels;
-        if (!(peakGlobal > 0)) peakGlobal = 1e-12;
+        let stereo = last;
+        if (!hit) {
+          const job = outputsSent && (() => {
+            // Only clone the FIR, never the entire WASM memory backing its view.
+            const eq = new Float32Array(core.memory.buffer, core.eq_ptr(), core.eq_len()).slice();
+            return Promise.all([0, 1, 2, 3].map((c) => ashWorkerCall(workerSession.recs[c], { type: "renderChannel", eq })));
+          })();
+          if (job) job.catch(() => {});
+          const ts = outputsSent ? null : render(directions);
+          const peak = gridPeak(ts ? ts.peak : 0);
+          const replayFloor = core.engine_replay_floor();
+          const results = job ? await job : null;
+          const channels = results ? results.map((r) => r.channel) : ts.channels;
+          // All first-ear guards pass up to replayFloor, so the seeded
+          // scan reaches exactly the same state (tests/ash-warm.lean).
+          const seed = results ? Math.max(...results.map((r) => r.peak)) : 0;
+          const workerFloor = seed > replayFloor ? seed : null;
+          stereo = calibration.stereo = { key: renderKey, targetFir, channels, peak, workerFloor, exports: [] };
+        } else if (stereo.workerFloor != null) {
+          // A parallel build starts the scan at zero before the outputs
+          // arrive. Preserve the serial floor on the first warm request.
+          stereo.peak = gridPeak(stereo.workerFloor);
+          stereo.workerFloor = null;
+        }
+        const peakGlobal = stereo.peak > 0 ? stereo.peak : 1e-12;
 
         // ---- Export scaling (upstream brir_export), float32, resample to UI rate.
         // Per-speaker gains (fde_gain_*) apply here, after max_amp, as upstream.
         const reductionGain = db2mag((10 - directGainDb) * -0.5);
         const exportScale = reductionGain / peakGlobal;
-        const exported = (ch, gain) => {
-          const out = new Float32Array(ch.length);
-          for (let i = 0; i < ch.length; i++) out[i] = ch[i] * gain;
-          return exportFs !== fs ? resampleExactMainWasm(out, fs, exportFs) : out;
-        };
-        const finalChs = tsChannels.map((ch, c) => exported(ch, exportScale * db2mag((c < 2 ? spkFl : spkFr).gainDb)));
+        const frames = roundHalfEven((cropSamples * exportFs) / fs);
+        const exportPair = (channels, i, gain) => withAshMainHeap((ex, heap) => {
+          const { up, down, taps } = ashResamplePlan(fs, exportFs);
+          const ptr = heap.out(Float32Array, 2 * frames);
+          ex.engine_export_pair(heap.put(channels[2 * i]), heap.put(channels[2 * i + 1]), cropSamples,
+            gain, taps ? heap.put(taps) : 0, up, down, ptr, frames);
+          return [heap.read(Float32Array, ptr, frames), heap.read(Float32Array, ptr + 4 * frames, frames)];
+        });
+        const finalChs = [spkFl, spkFr].flatMap((speaker, i) => {
+          const gain = exportScale * db2mag(speaker.gainDb);
+          const prev = stereo.exports[i];
+          if (prev && prev.rate === exportFs && prev.gain === gain) return prev.pair.map((ch) => ch.slice());
+          const pair = exportPair(stereo.channels, i, gain);
+          // Callers own the published arrays and may mutate or transfer them.
+          stereo.exports[i] = { rate: exportFs, gain, pair: pair.map((ch) => ch.slice()) };
+          return pair;
+        });
 
         if (captureDirs) {
           const pairGainsDb = Array.isArray(opts?.capturePairGainsDb) ? opts.capturePairGainsDb : null;
@@ -577,7 +621,7 @@
             exportDir(clampNum(Number(d.elevDeg), -60, 60, 0), clampNum(Number(d.azimDeg), 0, 355, 0))));
           const pairs = captureDirs.map((_, i) => {
             const gain = exportScale * (pairGainsDb ? db2mag(Number(pairGainsDb[i]) || 0) : 1.0);
-            return [0, 1].map((ear) => exported(channels[i * 2 + ear], gain));
+            return exportPair(channels, i, gain);
           });
           captureResult = { fs: exportFs, taps: pairs[0][0].length, pairs, exportScale, peakGlobal, cropSamples };
         }
@@ -605,7 +649,9 @@
           const metaBoxEl = document.getElementById("ashSofaMetaBox");
           if (metaBoxEl) {
             const p = state.brirProvenance;
-            metaBoxEl.textContent = metaBoxEl.textContent.split(" | Synth:")[0] + ` | Synth: upstream@${ASH_UPSTREAM_COMMIT.slice(0, 7)} res${spatialRes} ${p.listenerKind}${p.listenerViaProxy ? " via proxy" : ""} FL(${spkFl.azDeg}°/${spkFl.elevDeg}°/${spkFl.gainDb}dB) FR(${spkFr.azDeg}°/${spkFr.elevDeg}°/${spkFr.gainDb}dB)`;
+            const meta = metaBoxEl.textContent.split(" | Synth:")[0] + ` | Synth: upstream@${ASH_UPSTREAM_COMMIT.slice(0, 7)} res${spatialRes} ${p.listenerKind}${p.listenerViaProxy ? " via proxy" : ""} FL(${spkFl.azDeg}°/${spkFl.elevDeg}°/${spkFl.gainDb}dB) FR(${spkFr.azDeg}°/${spkFr.elevDeg}°/${spkFr.gainDb}dB)`;
+            // Replacing identical text triggers a full room-drawer sync.
+            if (metaBoxEl.textContent !== meta) metaBoxEl.textContent = meta;
           }
         }
         const lSel = document.getElementById("ashListenerSelect");
@@ -625,10 +671,12 @@
           });
         }
 
-        const elapsedMs = (performance.now() - tStart).toFixed(1);
+        const elapsedMs = performance.now() - tStart;
+        const duration = elapsedMs >= 1 ? `${elapsedMs.toFixed(1)} ms`
+          : elapsedMs > 0 ? `${Math.round(elapsedMs * 1000)} µs` : "<1 ms";
         updateProg(100, `Complete: ${room.name} (${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz)`);
-        if (timerTxt) timerTxt.textContent = `${elapsedMs} ms (100%)`;
-        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${elapsedMs} ms).`, "success", "ashReadyToast");
+        if (timerTxt) timerTxt.textContent = `${duration} (100%)`;
+        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${duration}).`, "success", "ashReadyToast");
         return captureResult;
       } catch (err) {
         console.error("ASH synthesis failed:", err);

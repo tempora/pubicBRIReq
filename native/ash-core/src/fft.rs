@@ -217,6 +217,11 @@ impl Default for FftCache {
     }
 }
 
+pub enum ConvInput<'a> {
+    Samples(&'a [f32]),
+    Spectrum(&'a [Complex<f32>]),
+}
+
 impl FftCache {
     pub fn pruned_256(&mut self) -> &mut Pruned256To65536 {
         if self.pruned_256.is_none() {
@@ -318,6 +323,12 @@ impl FftCache {
             self.rfft64k().rfft(x, out);
             return;
         }
+        self.convolution_input(x, n, out);
+    }
+
+    // Convolution has always used realfft for the signal, even at 65536
+    // where the filter uses rfft64k. Keep the two rounding paths distinct.
+    pub fn convolution_input(&mut self, x: &[f32], n: usize, out: &mut [Complex<f32>]) {
         let plan = self.plan_r2c(n);
         if self.in_buf.len() < n {
             self.in_buf.resize(n, 0.0);
@@ -366,41 +377,24 @@ impl FftCache {
     /// Planned real convolution using pre-scaled `ConvPlan` (`1/n` already folded
     /// into `plan.spec`), zero heap allocations. Writes `plan.n` samples into `full_out`.
     pub fn convolve_real_c(&mut self, a: &[f32], plan: &ConvPlan, full_out: &mut [f32]) -> usize {
-        let n = plan.n;
-        let half1 = n / 2 + 1;
-        if self.spec_buf.len() < half1 {
-            self.spec_buf.resize(half1, Complex::new(0.0, 0.0));
-        }
-        let r2c = self.plan_r2c(n);
-        let c2r = self.plan_c2r(n);
-        if self.in_buf.len() < n {
-            self.in_buf.resize(n, 0.0);
-        }
-        let m = a.len().min(n);
-        self.in_buf[..m].copy_from_slice(&a[..m]);
-        if m < n {
-            self.in_buf[m..n].fill(0.0);
-        }
-        let s1 = r2c.get_scratch_len();
-        let s2 = c2r.get_scratch_len();
-        let slen = s1.max(s2);
-        if self.scratch.len() < slen {
-            self.scratch.resize(slen, Complex::new(0.0, 0.0));
-        }
-        let _ = r2c.process_with_scratch(
-            &mut self.in_buf[..n],
-            &mut self.spec_buf[..half1],
-            &mut self.scratch[..s1],
-        );
-        crate::dsp::mul_complex_inplace(&mut self.spec_buf[..half1], &plan.spec[..half1]);
-        self.spec_buf[0].im = 0.0;
-        self.spec_buf[half1 - 1].im = 0.0;
-        let _ = c2r.process_with_scratch(
-            &mut self.spec_buf[..half1],
-            &mut full_out[..n],
-            &mut self.scratch[..s2],
-        );
+        self.convolve_input(ConvInput::Samples(a), plan, full_out);
         a.len() + plan.filter_len - 1
+    }
+
+    pub fn convolve_input(&mut self, input: ConvInput, plan: &ConvPlan, full_out: &mut [f32]) {
+        let half = plan.n / 2 + 1;
+        let mut buf = std::mem::take(&mut self.spec_buf);
+        if buf.len() < half {
+            buf.resize(half, Complex::default());
+        }
+        let spec = &mut buf[..half];
+        match input {
+            ConvInput::Spectrum(bins) => spec.copy_from_slice(bins),
+            ConvInput::Samples(a) => self.convolution_input(a, plan.n, spec),
+        }
+        crate::dsp::mul_complex_inplace(spec, &plan.spec);
+        self.irfft_c_unnorm(spec, plan.n, full_out);
+        self.spec_buf = buf;
     }
 }
 

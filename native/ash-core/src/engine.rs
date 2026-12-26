@@ -25,8 +25,20 @@ struct Base {
     late: f64,
 }
 
+// Four unscaled input spectra for the current preparation. The EQ may
+// change freely as long as it still selects the same padded FFT length.
+struct StereoInputs {
+    dirs: [i32; 4],
+    crop: usize,
+    n: usize,
+    bins: Vec<Complex<f32>>,
+}
+
 #[derive(Default)]
 pub struct Engine {
+    stereo: Option<StereoInputs>,
+    /// Largest certified initial floor for replaying a zero-seeded scan.
+    pub replay_floor: f64,
     /// `[elev][azim][ear][256]`, as built from the dataset.
     pub grid: Vec<f32>,
     pub nfft: usize,
@@ -70,6 +82,10 @@ pub struct LfParams<'a> {
 }
 
 impl Engine {
+    pub fn release_inputs(&mut self) {
+        self.stereo = None;
+    }
+
     fn stride(&self) -> usize {
         HRIR + self.model.as_ref().map_or(0, |m| m.nb)
     }
@@ -188,6 +204,7 @@ impl Session {
         defer_base: bool,
     ) -> (f64, usize) {
         let mut e = std::mem::take(&mut self.engine);
+        e.release_inputs();
         let nfft = e.nfft;
         e.set_model(lf.as_ref().map_or(&[], |lf| lf.hp), lf.as_ref().is_some_and(|lf| lf.fb));
 
@@ -365,6 +382,7 @@ impl Session {
         let mut peak = floor;
         let mut y = vec![0.0f32; early];
         let mut search = |c: usize, ch: Option<usize>, peak: &mut f32| {
+            let mut limit = f64::INFINITY;
             x[EARLY..].fill(0.0);
             e.add_cell(c, &mut x[EARLY..]);
             let b = base_of(ch);
@@ -373,11 +391,14 @@ impl Session {
             let norm = l2.hypot(tail);
             for (k, left) in SEGMENTS.windows(2).zip(&left[1..]) {
                 fir_add(&x, &taps, k[0], k[1], &mut y);
-                if max_abs_f32(&y) as f64 + norm * left < *peak as f64 {
-                    return;
+                let bound = max_abs_f32(&y) as f64 + norm * left;
+                if bound < *peak as f64 {
+                    return 0.0;
                 }
+                limit = limit.min(bound);
             }
-            *peak = peak.max(max_abs_f32(&y));
+            let early_peak = max_abs_f32(&y);
+            *peak = peak.max(early_peak);
             if crop > EARLY && (l2 * far + tail * all + b.late) * 1.002 >= *peak as f64 {
                 // Not provably early: convolve the whole channel.
                 let full = e.channel(c / 2 / AZIMS, c / 2 % AZIMS, c % 2, crop);
@@ -387,10 +408,15 @@ impl Session {
                 self.fft_cache.convolve_real_c(&full, &plan, &mut out);
                 *peak = peak.max(max_abs_f32(&out[..crop]));
             }
+            limit.min(early_peak as f64)
         };
         // The most promising ear first: few others can still exceed it.
-        if let Some(&(_, c, ch)) = bounds.get(top).filter(|b| b.0 >= floor as f64) {
-            search(c, ch, &mut peak);
+        let mut replay_floor = 0.0;
+        if let Some(&(bound, c, ch)) = bounds.get(top).filter(|b| b.0 >= floor as f64) {
+            // Any seed passing every first-ear guard and dominated by
+            // early_peak reaches the same peak before the late test. The
+            // remainder then sees identical state (tests/ash-warm.lean).
+            replay_floor = bound.min(search(c, ch, &mut peak));
             bounds.swap_remove(top);
         }
         bounds.retain(|b| b.0 >= peak as f64);
@@ -416,6 +442,7 @@ impl Session {
                 search(c, ch, &mut peak);
             }
         }
+        e.replay_floor = replay_floor;
         self.engine = e;
         peak
     }
@@ -429,6 +456,21 @@ impl Session {
         let eq = std::mem::take(&mut self.chain.eq);
         let n = next_pow2(crop + eq.len().saturating_sub(1)).max(2);
         let plan = ConvPlan::build(&mut self.fft_cache, &eq, n);
+        let half = n / 2 + 1;
+        // Keep surround captures on the streaming path. Bound the cache
+        // even for user-supplied FIRs (four 262144-point real transforms).
+        let reuse = dirs.len() == 4 && n <= 262144;
+        if reuse && !e.stereo.as_ref().is_some_and(|s| s.dirs == dirs && s.crop == crop && s.n == n) {
+            let mut bins = vec![Complex::default(); 4 * half];
+            for (i, dst) in bins.chunks_exact_mut(half).enumerate() {
+                let elev = dirs[i & !1];
+                if elev >= 0 {
+                    let x = e.channel(elev as usize, dirs[i | 1] as usize, i % 2, crop);
+                    self.fft_cache.convolution_input(&x, n, dst);
+                }
+            }
+            e.stereo = Some(StereoInputs { dirs: dirs.try_into().unwrap(), crop, n, bins });
+        }
         let mut full = std::mem::take(&mut self.full_scratch);
         full.resize(n, 0.0);
         let mut out = std::mem::take(&mut self.chain.out);
@@ -440,8 +482,13 @@ impl Session {
             if elev < 0 {
                 continue;
             }
-            let x = e.channel(elev as usize, az, i % 2, crop);
-            self.fft_cache.convolve_real_c(&x, &plan, &mut full);
+            if let Some(s) = e.stereo.as_ref().filter(|_| reuse) {
+                let input = &s.bins[i * half..][..half];
+                self.fft_cache.convolve_input(ConvInput::Spectrum(input), &plan, &mut full);
+            } else {
+                let x = e.channel(elev as usize, az, i % 2, crop);
+                self.fft_cache.convolve_real_c(&x, &plan, &mut full);
+            }
             out.copy_from_slice(&full[..crop]);
             legacy_eq_inplace(out, legacy);
             peak = peak.max(max_abs_f32(out));

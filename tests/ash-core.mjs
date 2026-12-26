@@ -686,7 +686,21 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   const len = ex.eq_design(A.ptr, P.ptr, 0, 0, T.ptr, 600, 0);
   check("eq_design", new Float32Array(ex.memory.buffer, ex.eq_ptr(), len).slice(), ref, -80);
   if (len !== ref.length) { console.log(`FAIL eq_design length ${len}`); failures++; }
-  bench("wasm eq_design", 20, () => ex.eq_design(A.ptr, P.ptr, 0, 0, T.ptr, 600, 0));
+  const design = () => ex.eq_design(A.ptr, P.ptr, 0, 0, T.ptr, 600, 0);
+  bench("wasm eq_design (warm curve)", 20, design);
+  const designBits = () => {
+    const size = design();
+    return new Uint32Array(ex.memory.buffer, ex.eq_ptr(), size).slice();
+  };
+  // Inputs at identical addresses, different data. Only factor can reuse
+  // the smoothed curve out of these edits.
+  for (const [arr, i, value] of [[P,4,0.75], [P,3,12], [P,0,80], [P,1,16000], [P,2,48000], [A,1000,20]]) {
+    arr.view()[i] = value;
+    const edited = designBits();
+    ex.engine_release_inputs();
+    const fresh = designBits();
+    if (!edited.every((v,k) => v === fresh[k])) throw Error(`stale smoothed DF at index ${i}`);
+  }
   for (const x of [A, T, P]) free(x);
 }
 
@@ -701,6 +715,33 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   const ref = resamplePolyRef(Float64Array.from(x), 48000, 44100);
   if (got.length !== ref.length) { console.log(`FAIL resample_poly length ${got.length} vs ${ref.length}`); failures++; }
   else check("resample_poly 48k->44.1k", got, ref, -85);
+}
+
+// The fused pair must match JS scaling followed by two independent WASM
+// resamples bit for bit, including boundaries, signed zeros and all phases.
+for (const rate of [44100, 48000, 96000]) {
+  const { up, down, halfLen, taps } = resampleDesignRef(44100, rate);
+  const T = allocWrite(Float32Array, Float32Array.from(taps));
+  for (const n of [1, 10, 11, 128, 512, 24310]) {
+    const gain = Math.pow(10, -3.7 / 20) / 1.4152687788009644;
+    const frames = Math.round(n * up / down);
+    const x = [0, 1].map(c => Float32Array.from({ length: n }, (_, i) =>
+      i % 23 === 0 ? -0 : Math.sin(i * 0.572 + c) / (1 + i * 0.1)));
+    const [L, R] = x.map(ch => allocWrite(Float32Array, ch));
+    const P = allocOut(Float32Array, 2 * frames), O = allocOut(Float32Array, frames);
+    ex.engine_export_pair(L.ptr, R.ptr, n, gain, T.ptr, up, down, P.ptr, frames);
+    for (let c = 0; c < 2; ++c) {
+      const scaled = x[c].map(v => v * gain);
+      const A = allocWrite(Float32Array, scaled);
+      ex.resample_poly(A.ptr, n, T.ptr, taps.length, up, down, halfLen, O.ptr, frames);
+      const ref = up === down ? scaled : O.read();
+      const got = P.read().subarray(c * frames, (c + 1) * frames);
+      if (!got.every((v, i) => Object.is(v, ref[i]))) throw Error(`export pair mismatch ${rate}/${n}/${c}`);
+      free(A);
+    }
+    [L, R, P, O].forEach(free);
+  }
+  free(T);
 }
 
 // ---------- Spectra ----------
@@ -925,9 +966,29 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     });
     ex.engine_render(D.ptr, dirs.length, crop, LG.ptr, 5);
     check(`engine_render (${name})`, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), refOut.length).slice(), refOut, -100);
+    // Two directions use saved spectra, three force the streaming path.
+    // Include a filter edit within a plan, changed crop, changed directions,
+    // and the 65536 transform with different signal and filter FFT kernels.
+    for (const [len, taps, offset] of [[crop, 700, 0], [crop, 600, 0], [crop-1, 600, 8],
+                                      [36000, 700, 0], [36000, 600, 0], [crop, 700, 0]]) {
+      ex.eq_finish(EQ.ptr, taps, 0, 0);
+      const read = count => {
+        const peak = ex.engine_render(D.ptr + offset, count, len, LG.ptr, 5);
+        const ptr = ex.engine_out_ptr();
+        if (ex.engine_channel_peak(ptr, count * 2 * len) !== peak) throw Error("worker floor mismatch");
+        return new Uint32Array(ex.memory.buffer, ptr, 4 * len).slice();
+      };
+      const cached = read(2), streamed = read(3);
+      if (!cached.every((v,i) => v === streamed[i])) throw Error(`FFT reuse mismatch ${name}/${len}/${taps}`);
+    }
     // The scan must find the peak of rendering every direction.
     const brute = ex.engine_render(all.ptr, 1800, crop, LG.ptr, 5), scan = ex.engine_peak(all.ptr, 1800, crop, LG.ptr, 5, 0);
     passed(Math.abs(scan / brute - 1) < 2e-6, `engine_peak (${name}): ${scan} vs ${brute}`);
+    const limit = ex.engine_replay_floor();
+    for (const seed of [Math.fround(limit / 2), Math.fround(limit * (1 - 2 ** -23))]) {
+      if (!(seed > 0 && seed <= limit) || ex.engine_peak(all.ptr, 1800, crop, LG.ptr, 5, seed) !== scan)
+        throw Error(`peak replay mismatch ${name}/${seed}/${limit}`);
+    }
 
     // Calibration sum over the same directions.
     const nb = ex.engine_modes(0), stride = 256 + nb;

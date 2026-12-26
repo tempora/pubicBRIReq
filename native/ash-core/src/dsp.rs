@@ -262,6 +262,43 @@ pub fn resample_poly(
     n_out as usize
 }
 
+/// Export one speaker pair. Both ears have exactly the same polyphase
+/// indices. Round each scaled sample to f32 BEFORE the f64 dot products.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub fn export_pair(l: &[f32], r: &[f32], gain: f64, taps: &[f32], up: usize, down: usize, out: &mut [f32]) {
+    use core::arch::wasm32::*;
+    let (left, right) = out.split_at_mut(out.len() / 2);
+    let scale = |x: f32| (x as f64 * gain) as f32;
+    if up == down {
+        for (src, dst) in [(l, left), (r, right)] {
+            src.iter().zip(dst).for_each(|(&x, y)| *y = scale(x));
+        }
+        return;
+    }
+    // 44100 -> 48000 or 96000. The centered filter spans [-10,10]
+    // input samples. For nonzero phase the left endpoint falls outside it.
+    assert!(matches!((up, down), (160 | 320, 147)) && taps.len() == 20 * up + 1);
+    let pairs: Vec<_> = l.iter().zip(r).map(|(&a, &b)| f64x2(scale(a) as f64, scale(b) as f64)).collect();
+    let (mut center, mut phase) = (0usize, 0usize);
+    for (a, b) in left.iter_mut().zip(right) {
+        let start = (center + usize::from(phase != 0)).saturating_sub(10);
+        let end = (center + 11).min(pairs.len());
+        let mut acc = f64x2_splat(0.0);
+        let mut k = (center + 10 - start) * up + phase;
+        for &pair in &pairs[start..end] {
+            acc = f64x2_add(acc, f64x2_mul(pair, f64x2_splat(taps[k] as f64)));
+            k = k.wrapping_sub(up);
+        }
+        *a = f64x2_extract_lane::<0>(acc) as f32;
+        *b = f64x2_extract_lane::<1>(acc) as f32;
+        phase += down;
+        if phase >= up {
+            phase -= up;
+            center += 1;
+        }
+    }
+}
+
 // =========================================================================
 // Fast SIMD128 + scalar DSP vector kernels
 // =========================================================================

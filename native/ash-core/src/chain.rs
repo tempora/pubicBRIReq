@@ -85,12 +85,25 @@ impl LogGrid {
     }
 }
 
+struct SmoothedDf {
+    settings: [u64; 4],
+    input: Vec<u64>,
+    curve: Vec<f32>,
+}
+
 #[derive(Default)]
 pub struct Chain {
     pub eq: Vec<f32>,
     /// Rendered channels (engine.rs).
     pub out: Vec<f32>,
     grid: Option<LogGrid>,
+    smoothed: Option<SmoothedDf>,
+}
+
+impl Chain {
+    pub fn release_curve(&mut self) {
+        self.smoothed = None;
+    }
 }
 
 pub struct EqParams {
@@ -124,15 +137,23 @@ impl Session {
 
     /// DF average (dB) -> inverse calibration curve (dB), js/ash-synthesis.js stage order.
     pub fn eq_curve(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) -> Vec<f32> {
-        let mut sorted = avg_db.to_vec();
-        let median = *sorted.select_nth_unstable_by(DF_HALF / 2, f64::total_cmp).1;
-        let mut db: Vec<f32> = avg_db
-            .iter()
-            .map(|v| v.clamp(median - 20.0, median + 40.0) as f32)
-            .collect();
-        level_ends(&mut db, p.low_hz, p.high_hz, p.fs);
-        self.smooth_db(&mut db, 12.0);
-        self.smooth_db(&mut db, p.smooth_n);
+        // Factor, CTF and FIR settings all apply after both smoothing
+        // passes. Compare the input bits, since the ABI reuses pointers.
+        let settings = [p.low_hz, p.high_hz, p.fs, p.smooth_n].map(f64::to_bits);
+        let bits = || avg_db.iter().map(|x| x.to_bits());
+        let saved = self.chain.smoothed.as_ref().filter(|s| s.settings == settings && bits().eq(s.input.iter().copied()));
+        let mut db = if let Some(s) = saved {
+            s.curve.clone()
+        } else {
+            let mut sorted = avg_db.to_vec();
+            let median = *sorted.select_nth_unstable_by(DF_HALF / 2, f64::total_cmp).1;
+            let mut db: Vec<f32> = avg_db.iter().map(|v| v.clamp(median - 20.0, median + 40.0) as f32).collect();
+            level_ends(&mut db, p.low_hz, p.high_hz, p.fs);
+            self.smooth_db(&mut db, 12.0);
+            self.smooth_db(&mut db, p.smooth_n);
+            self.chain.smoothed = Some(SmoothedDf { settings, input: bits().collect(), curve: db.clone() });
+            db
+        };
         for (i, v) in db.iter_mut().enumerate() {
             let a = adj.get(i).map_or(0.0, |a| a * 0.8);
             let c = ctf.get(i).copied().unwrap_or(0.0);

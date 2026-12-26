@@ -93,7 +93,7 @@
     for (const row of roomList.children) {
       const on = row.dataset.room === spaceSelect.value;
       row.setAttribute("aria-selected", String(on));
-      if (on && shownRoom !== row && roomList.clientHeight) {
+      if (on && shownRoom !== row && view === "space" && roomList.clientHeight) {
         shownRoom = row;
         roomList.scrollTop = row.offsetTop - roomList.clientHeight / 2;
       }

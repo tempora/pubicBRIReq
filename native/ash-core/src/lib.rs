@@ -508,6 +508,24 @@ pub extern "C" fn engine_out_ptr() -> usize {
     sess().chain.out.as_ptr() as usize
 }
 
+#[no_mangle]
+pub extern "C" fn engine_release_inputs() {
+    let s = sess();
+    s.engine.release_inputs();
+    s.chain.release_curve();
+}
+
+/// Same floor as the serial engine_render, for a worker's output.
+#[no_mangle]
+pub extern "C" fn engine_channel_peak(ptr: usize, len: i32) -> f32 {
+    max_abs_f32(unsafe { sl_f32_c(ptr, n32(len)) })
+}
+
+#[no_mangle]
+pub extern "C" fn engine_replay_floor() -> f64 {
+    sess().engine.replay_floor
+}
+
 /// One room pair `[2][nfft]`, zero from `len` on, in place (see room.rs).
 /// `spec_ptr` `[2][32769]` complex and `sample_ptr` `[nfft]` may be 0. Writes
 /// `[dB sum, bin count, length of the result]`.
@@ -750,6 +768,20 @@ pub extern "C" fn resample_poly(
     let taps = unsafe { sl_f32_c(taps_ptr, n32(taps_len)) };
     let out = unsafe { sl_f32(out_ptr, n32(out_cap)) };
     dsp_resample_poly(x, taps, up as i64, down as i64, half_len as i64, out) as i32
+}
+
+/// Scale and optionally resample both ears, with planar output.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[no_mangle]
+pub extern "C" fn engine_export_pair(
+    l: usize, r: usize, len: i32, gain: f64, taps: usize, up: i32, down: i32, out: usize, frames: i32,
+) {
+    let (up, down) = (n32(up), n32(down));
+    unsafe {
+        let coeff = if up == down { &[][..] } else { sl_f32_c(taps, 20 * up + 1) };
+        export_pair(sl_f32_c(l, n32(len)), sl_f32_c(r, n32(len)), gain,
+            coeff, up, down, sl_f32(out, 2 * n32(frames)));
+    }
 }
 
 /// 4-channel windowed spectra mapped to the log frequency grid (reuses session FFT cache).
