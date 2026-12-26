@@ -111,6 +111,170 @@ fn main(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) w: vec3u)
   }
 }`;
 
+  // ---- Calibration filter from the average, in the same submission: smoothing,
+  // cepstral fold and FIR of native/ash-core/src/chain.rs and minphase.rs.
+  // A length 65536 transform is two passes of 256 independent 256-point ones:
+  // n = 256 a + b, k = c + 256 d (tests/ash-warm.lean).
+  const designWgsl = `
+struct P { low: u32, high: u32, r1: u32, r2: u32, firLen: u32, m: u32, factor: f32, hasAdj: u32 };
+struct S { lo: f32, width: f32, rank: u32, median: f32, hist: array<atomic<u32>, 256> };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> avg: array<f32>;
+@group(0) @binding(2) var<storage, read> tw: array<vec2f>;
+@group(0) @binding(3) var<storage, read> tab: array<f32>;
+@group(0) @binding(4) var<storage, read_write> state: S;
+@group(0) @binding(5) var<storage, read_write> log1: array<f32>;
+@group(0) @binding(6) var<storage, read_write> T: array<vec2f>;
+@group(0) @binding(7) var<storage, read_write> outp: array<f32>;
+const HB = ${H}u; const NN = ${N}u;
+// tab: forward map [bin, fraction], inverse map, Gaussians, window, CTF adjustment
+const FWD = 0u; const INV = ${2 * H}u; const K1 = ${4 * H}u; const K2 = ${4 * H + 2048}u; const WIN = ${4 * H + 4096}u; const ADJ = ${4 * H + 4096 + 8192}u;
+
+@compute @workgroup_size(256) fn hist(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= HB) { return; }
+  let b = floor((avg[id.x] - state.lo) / state.width * 256.0);
+  if (b >= 0.0 && b < 256.0) { atomicAdd(&state.hist[u32(b)], 1u); }
+}
+@compute @workgroup_size(1) fn scan() {
+  var rank = state.rank; var bin = 255u; var found = false;
+  for (var b = 0u; b < 256u; b++) {
+    let n = atomicExchange(&state.hist[b], 0u);
+    if (!found) { if (rank < n) { bin = b; found = true; } else { rank -= n; } }
+  }
+  state.rank = rank;
+  state.width /= 256.0;
+  state.lo += f32(bin) * state.width;
+  state.median = state.lo + 0.5 * state.width;
+  outp[${H}u] = state.median;
+}
+
+// The clamped average with its ends levelled, and the once smoothed curve.
+fn curve0(k: u32) -> f32 {
+  var at = k;
+  if (k < p.low) { at = p.low; }
+  if (k >= p.high) { at = p.high - 1u; }
+  return clamp(avg[at], state.median - 20.0, state.median + 40.0);
+}
+fn unlog(first: u32, k: u32) -> f32 {
+  if (k == 0u) { return curve0(0u); }
+  let j = u32(tab[INV + 2u * k]);
+  return mix(log1[first + j], log1[first + j + 1u], tab[INV + 2u * k + 1u]);
+}
+fn reflected(i: i32) -> u32 {
+  if (i < 0) { return u32(-1 - i); }
+  if (i >= ${H}) { return u32(${2 * H - 1} - i); }
+  return u32(i);
+}
+var<workgroup> X: array<f32, 4096>;
+fn smoothing(l: u32, g: u32, radius: u32, kernel: u32, second: bool) {
+  for (var i = l; i < 256u + 2u * radius; i += 256u) {
+    let x = reflected(i32(g * 256u + i) - i32(radius));
+    if (x >= HB) { continue; }
+    let j = u32(tab[FWD + 2u * x]); let t = tab[FWD + 2u * x + 1u];
+    if (second) { X[i] = mix(unlog(0u, j), unlog(0u, j + 1u), t); } else { X[i] = mix(curve0(j), curve0(j + 1u), t); }
+  }
+  workgroupBarrier();
+  let c = l + radius;
+  var s = X[c] * tab[kernel];
+  for (var d = 1u; d <= radius; d++) { s += tab[kernel + d] * (X[c - d] + X[c + d]); }
+  let at = g * 256u + l;
+  if (at < HB) { log1[select(0u, HB, second) + at] = s; }
+}
+@compute @workgroup_size(256) fn smooth1(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) g: vec3u) { smoothing(l, g.x, p.r1, K1, false); }
+@compute @workgroup_size(256) fn smooth2(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) g: vec3u) { smoothing(l, g.x, p.r2, K2, true); }
+
+fn cmul(a: vec2f, b: vec2f) -> vec2f { return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+fn fft4(v: ptr<function, array<vec2f, 4>>) {
+  let a = (*v)[0] + (*v)[2]; let b = (*v)[0] - (*v)[2];
+  let c = (*v)[1] + (*v)[3]; let d = (*v)[1] - (*v)[3];
+  let e = vec2f(d.y, -d.x);
+  (*v)[0] = a + c; (*v)[1] = b + e; (*v)[2] = a - c; (*v)[3] = b - e;
+}
+var<workgroup> A: array<vec2f, 256>;
+var<workgroup> B: array<vec2f, 256>;
+// 256 points; output i of invocation j is j + 64 i.
+fn fft256(j: u32, v: ptr<function, array<vec2f, 4>>) {
+  fft4(v);
+  for (var i = 0u; i < 4u; i++) { A[j * 4u + i] = (*v)[i]; }
+  workgroupBarrier();
+  for (var i = 0u; i < 4u; i++) { (*v)[i] = cmul(A[j + 64u * i], tw[i * (j % 4u) * 4096u]); }
+  fft4(v);
+  for (var i = 0u; i < 4u; i++) { B[(j / 4u) * 16u + j % 4u + 4u * i] = (*v)[i]; }
+  workgroupBarrier();
+  for (var i = 0u; i < 4u; i++) { (*v)[i] = cmul(B[j + 64u * i], tw[i * (j % 16u) * 1024u]); }
+  fft4(v);
+  for (var i = 0u; i < 4u; i++) { A[(j / 16u) * 64u + j % 16u + 16u * i] = (*v)[i]; }
+  workgroupBarrier();
+  for (var i = 0u; i < 4u; i++) { (*v)[i] = cmul(A[j + 64u * i], tw[i * j * 256u]); }
+  fft4(v);
+}
+fn target_ln(k: u32) -> f32 {
+  var db = unlog(HB, k);
+  if (p.hasAdj == 1u) { db += 0.8 * tab[ADJ + k]; }
+  return db * ${-Math.LN10 / 20};
+}
+fn folded(k: u32) -> vec2f {
+  let step = NN / p.m; let r = k % step;
+  if (r <= step / 2u) { let at = ${H + 1}u + 2u * (r * p.m + k / step); return vec2f(outp[at], outp[at + 1u]); }
+  let c = NN - k; let at = ${H + 1}u + 2u * ((c % step) * p.m + c / step);
+  return vec2f(outp[at], -outp[at + 1u]);
+}
+${["0", "1", "2"].map((s, i) => `
+@compute @workgroup_size(64) fn columns${s}(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) g: vec3u) {
+  var v: array<vec2f, 4>;
+  for (var i = 0u; i < 4u; i++) {
+    let n = 256u * (j + 64u * i) + g.x;
+    ${["v[i] = vec2f(target_ln(min(n, NN - n)), 0.0);",
+       "v[i] = vec2f(0.0); if (n <= NN / 2u) { v[i].x = log1[2u * HB + n]; }",
+       "let z = folded(n) * p.factor; v[i] = exp(clamp(z.x, -30.0, 30.0)) * vec2f(cos(z.y), -sin(z.y));"][i]}
+  }
+  fft256(j, &v);
+  for (var i = 0u; i < 4u; i++) { let c = j + 64u * i; T[c * 256u + g.x] = cmul(v[i], tw[g.x * c]); }
+}
+@compute @workgroup_size(64) fn rows${s}(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) g: vec3u) {
+  var v: array<vec2f, 4>;
+  for (var i = 0u; i < 4u; i++) { v[i] = T[g.x * 256u + j + 64u * i]; }
+  fft256(j, &v);
+  for (var i = 0u; i < 4u; i++) {
+    let k = g.x + 256u * (j + 64u * i);
+    ${["if (k <= NN / 2u) { log1[2u * HB + k] = v[i].x * select(2.0, 1.0, k == 0u || k == NN / 2u) / f32(NN); }",
+       // The real part of the fold is its input.
+       "let step = NN / p.m; let r = k % step; if (r <= step / 2u) { let at = " + (H + 1) + "u + 2u * (r * p.m + k / step); outp[at] = target_ln(min(k, NN - k)); outp[at + 1u] = v[i].y; }",
+       "if (k < p.firLen) { outp[" + (H + 1) + "u + 2u * (NN / p.m / 2u + 1u) * p.m + k] = v[i].x * tab[WIN + k]; }"][i]}
+  }
+}`).join("\n")}`;
+  const DESIGN = ["hist", "scan", "smooth1", "smooth2", "columns0", "rows0", "columns1", "rows1", "columns2", "rows2"];
+  const DESIGN_RUN = [["hist", 129], ["scan", 1], ["hist", 129], ["scan", 1], ["hist", 129], ["scan", 1], ["smooth1", 129], ["smooth2", 129],
+    ...[0, 1, 2].flatMap((i) => [["columns" + i, 256], ["rows" + i, 256]])];
+
+  // `tab` of the shader for { lowHz, highHz, fs, smoothN, firLen, simple, adjDb }.
+  function designTables(d) {
+    const tab = new Float32Array(5 * H + 4096 + 8192), last = H - 1;
+    const xs = Float64Array.from({ length: H }, (_, j) => Math.exp((Math.log(last) / last) * j));
+    for (let i = 0, j = 0; i < H; i++) {
+      const b = Math.min(Math.trunc(xs[i]), H - 2);
+      tab[2 * i] = b;
+      tab[2 * i + 1] = xs[i] - b;
+      while (j < H - 2 && xs[j + 1] < i) j++;
+      tab[2 * H + 2 * i] = j;
+      tab[2 * H + 2 * i + 1] = (i - xs[j]) / (xs[j + 1] - xs[j]);
+    }
+    const radii = [12, d.smoothN].map((fraction, i) => {
+      const sigma = H / Math.log2(last) / fraction / 2.5, radius = Math.max(1, Math.floor(4 * sigma + 0.5));
+      if (radius > 1920) return radius;
+      const k = Array.from({ length: radius + 1 }, (_, x) => Math.exp(-0.5 * (x / sigma) ** 2));
+      const sum = 2 * k.reduce((a, b) => a + b, 0) - 1;
+      k.forEach((v, x) => { tab[4 * H + 2048 * i + x] = v / sum; });
+      return radius;
+    });
+    const fade = d.simple ? 0 : Math.trunc(d.firLen / 4), len = d.firLen - fade;
+    for (let n = 0; n < d.firLen; n++) {
+      tab[4 * H + 4096 + n] = (n < fade ? 1 : 0.5 - 0.5 * Math.cos((2 * Math.PI * (len + n - fade)) / (2 * len - 1))) / N;
+    }
+    if (d.adjDb) tab.set(d.adjDb, 4 * H + 4096 + 8192);
+    return { tab, radii, maxAdj: d.adjDb ? d.adjDb.reduce((a, b) => Math.max(a, b), 0) : 0 };
+  }
+
   const averageWgsl = `${uniformWgsl}
 @group(0) @binding(1) var<storage, read> sums: array<f32>;
 @group(0) @binding(2) var<storage, read_write> avg: array<f32>;
@@ -178,6 +342,43 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     return gpu.pipelines.get(nb);
   }
 
+  // Record the design after the average in `avg`. Returns the buffer to read:
+  // average [H], median, folded log spectrum, FIR.
+  function encodeDesign(enc, d, avg, temp) {
+    const { shader, pipes } = gpu.design, m = Math.max(4096, 2 ** Math.ceil(Math.log2(d.firLen)));
+    const words = H + 1 + 2 * (N / m / 2 + 1) * m + d.firLen;
+    const uniform = new ArrayBuffer(32), scaled = d.fs / N;
+    const high = Math.min(Math.floor(d.highHz / scaled), H - 1), low = Math.min(Math.floor(d.lowHz / scaled), high);
+    new Uint32Array(uniform).set([low, Math.max(high, 1), d.tables.radii[0], d.tables.radii[1], d.firLen, m, 0, d.adjDb ? 1 : 0]);
+    new Float32Array(uniform)[6] = d.factor;
+    const state = new Float32Array(4 + 256);
+    state.set([-400, 1024]);
+    new Uint32Array(state.buffer)[2] = H >> 1;
+    const out = work("design", 4 * words);
+    const group = gpu.device.createBindGroup({
+      layout: shader,
+      entries: [temp(upload(uniform, GPUBufferUsage.UNIFORM)), avg, gpu.twiddles, cached("tables", d.tables, () => d.tables.tab),
+        temp(upload(state)), work("curves", 12 * H), work("transform", 8 * N), out].map((buffer, binding) => ({ binding, resource: { buffer } }))
+    });
+    enc.copyBufferToBuffer(avg, 0, out, 0, 4 * H);
+    const pass = enc.beginComputePass();
+    pass.setBindGroup(0, group);
+    for (const [name, count] of DESIGN_RUN) {
+      pass.setPipeline(pipes[name]);
+      pass.dispatchWorkgroups(count);
+    }
+    pass.end();
+    return { out, size: 4 * words, spectrum: H + 1, fir: words - d.firLen };
+  }
+  let lastTables = null; // { key, adjDb, tables }
+  // The settings with their tables, or null if the shader does not cover them.
+  function designFor(d) {
+    if (!d || !gpu.design || d.firLen > 8192) return null;
+    const key = [d.smoothN, d.firLen, d.simple].join();
+    if (!lastTables || lastTables.key !== key || lastTables.adjDb !== d.adjDb) lastTables = { key, adjDb: d.adjDb, tables: designTables(d) };
+    return lastTables.tables.radii[1] <= 1920 ? { ...d, tables: lastTables.tables } : null;
+  }
+
   function start() {
     if (gpu || starting || typeof navigator === "undefined" || !navigator.gpu || typeof GPUBufferUsage === "undefined") return starting;
     starting = (async () => {
@@ -190,16 +391,26 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
         tw[2 * k] = Math.cos(a);
         tw[2 * k + 1] = Math.sin(a);
       }
-      gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, ok: false };
+      gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, pool: new Map(), ok: false };
       device.lost.then(() => { if (gpu && gpu.device === device) gpu = null; });
       gpu.twiddles = upload(tw);
       gpu.filter = device.createComputePipelineAsync({
         layout: "auto", compute: { module: device.createShaderModule({ code: filterWgsl }), entryPoint: "main" }
       }).catch(() => null);
+      gpu.design = null;
+      const designModule = device.createShaderModule({ code: designWgsl });
+      const shader = device.createBindGroupLayout({
+        entries: ["uniform", "read-only-storage", "read-only-storage", "read-only-storage", "storage", "storage", "storage", "storage"]
+          .map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } }))
+      });
+      const layout = device.createPipelineLayout({ bindGroupLayouts: [shader] });
+      const design = Promise.all(DESIGN.map((entryPoint) => device.createComputePipelineAsync({ layout, compute: { module: designModule, entryPoint } })))
+        .then((all) => { if (gpu) gpu.design = { shader, pipes: Object.fromEntries(DESIGN.map((name, i) => [name, all[i]])) }; })
+        .catch((err) => console.warn("WebGPU filter design unavailable, using WASM:", err));
       // The full grid with 4 modes and a 7-sector room.
       createStaging(25 * NAZ * 2 * (NS + 4) * 4 + 7 * 16 * H);
       // 4 modes = default zero-phase crossover, 0 = no LF extension.
-      await Promise.all([pipelines(4), pipelines(0)]);
+      await Promise.all([pipelines(4), pipelines(0), design]);
       if (gpu) gpu.ok = true;
     })().catch((err) => {
       console.warn("WebGPU unavailable, ASH synthesis uses WASM:", err);
@@ -284,41 +495,65 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     pass.end();
   }
 
+  let port = null;
+  const nextMessage = () => new Promise((r) => {
+    if (!port) port = new MessageChannel();
+    port.port1.onmessage = r;
+    port.port2.postMessage(0);
+  });
+
   // Chrome's GPU process only looks for finished work on a coarse timer or when
   // commands arrive, so send empty ones until `result` settles.
   async function hurry(result) {
     let waiting = true;
     const done = () => { waiting = false; };
     result.then(done, done);
-    const { port1, port2 } = new MessageChannel();
     for (const limit = performance.now() + 50; waiting && gpu && performance.now() < limit;) {
       const next = performance.now() + 0.1;
       gpu.device.queue.submit([]);
       // Not scheduler.yield: it would run ahead of the reply.
-      await new Promise((r) => { port1.onmessage = r; port2.postMessage(0); });
+      await nextMessage();
       while (performance.now() < next);
     }
-    port1.close();
   }
 
-  // Submit `record(encoder)` and read `size` bytes of the buffer it returns.
-  async function submit(size, record) {
+  // Submit `record(encoder)`, which returns [buffer, bytes], and pass that part
+  // of the buffer to `read` while it is mapped.
+  async function submit(record, read) {
     const { device } = gpu;
     device.pushErrorScope("out-of-memory");
     device.pushErrorScope("validation");
-    const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const encoder = device.createCommandEncoder();
-    encoder.copyBufferToBuffer(record(encoder), 0, read, 0, size);
+    const [from, size] = record(encoder);
+    const result = pooled("read", size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
+    encoder.copyBufferToBuffer(from, 0, result, 0, size);
     device.queue.submit([encoder.finish()]);
     const errors = Promise.all([device.popErrorScope(), device.popErrorScope()]);
     try {
-      await read.mapAsync(GPUMapMode.READ);
+      await result.mapAsync(GPUMapMode.READ, 0, size);
       const error = (await errors).find(Boolean);
       if (error) throw new Error(error.message);
-      return new Float32Array(read.getMappedRange().slice(0));
+      return read(new Float32Array(result.getMappedRange(0, size)));
     } finally {
-      read.destroy();
+      result.unmap();
     }
+  }
+
+  // Buffers a job fills and leaves behind. New ones cost an allocation and a
+  // clear before the first pass; the next job overwrites all it reads.
+  function pooled(name, size, usage) {
+    const held = gpu.pool.get(name);
+    if (held && held.size >= size) return held;
+    if (held) held.destroy();
+    const buffer = gpu.device.createBuffer({ size, usage });
+    gpu.pool.set(name, buffer);
+    return buffer;
+  }
+  const work = (name, size) => pooled(name, size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST);
+  function dropPool() {
+    if (!gpu) return;
+    for (const b of gpu.pool.values()) b.destroy();
+    gpu.pool.clear();
   }
 
   // Jobs share the staging buffer and caches, so they run one at a time.
@@ -337,7 +572,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
   // temp)` fills `up`, `size` bytes of upload memory (0 = none), and returns the
   // shader inputs { y, cellGain, and optionally modes, room (of `groups`),
   // group, sub, roomGain }. `temp` marks a buffer for deletion afterwards.
-  async function averageDb(elevs, nb, size, prepare, onSubmitted) {
+  async function averageDb(elevs, nb, size, prepare, onSubmitted, wanted, onDesign) {
     const own = [];
     const temp = (b) => { own.push(b); return b; };
     try {
@@ -349,33 +584,43 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
       new Uint32Array(uniform).set([elevs, room ? 1 : 0, sub ? 1 : 0], 1);
       new Float32Array(uniform)[4] = cellGain;
       const bU = temp(upload(uniform, GPUBufferUsage.UNIFORM)), none = temp(upload(new Float32Array(4)));
-      const bSums = temp(scratch(elevs * ROWS * 4)), bAvg = temp(scratch(H * 4));
+      const bSums = work("sums", elevs * ROWS * 4), bAvg = work("average", H * 4);
       const channels = room || sub ? 2 * Math.max(1, groups) : 0;
-      const bBase = channels ? temp(scratch(channels * ROWS * 8)) : none;
-      const result = submit(H * 4, (enc) => {
+      const bBase = channels ? work("base", channels * ROWS * 8) : none;
+      const design = designFor(wanted);
+      let made = null;
+      const result = submit((enc) => {
         if (up) stageCopies(up, enc);
         if (filter) encode(enc, filter.pipeline, [filter.grid, filter.matrix, y], elevs * NAZ / 2);
         if (channels) encode(enc, combine, [bU, room || none, sub || none, bBase], ROWS / 64, channels);
         encode(enc, spectrum, [bU, y, gpu.twiddles, modes || none, bBase, group || none, bSums], 129, elevs);
         encode(enc, average, [bU, bSums, bAvg], ROWS / 64);
-        return bAvg;
+        if (design) made = encodeDesign(enc, design, bAvg, temp);
+        return made ? [made.out, made.size] : [bAvg, H * 4];
+      }, (all) => {
+        const avg = all.slice(0, H);
+        // Every tap depends on every bin, so one finite tap vouches for them.
+        // The design has no level floor: 1e-8 must stay out of reach.
+        if (made && Number.isFinite(all[made.fir]) && all[H] + 40 + 0.8 * design.tables.maxAdj < 155) {
+          onDesign(all.subarray(made.spectrum, made.fir), all.subarray(made.fir));
+        } else if (!Number.isFinite(avg.reduce((a, b) => a + b, 0))) throw new Error("non-finite average");
+        return avg;
       });
       if (up) stageRemap(up);
       if (onSubmitted) {
         result.catch(() => {});
         try {
-          if (filter && globalThis.scheduler?.yield) await scheduler.yield();
+          // Chrome sends the commands once the page returns to the event loop
+          // (scheduler.yield comes back too early).
+          await nextMessage();
           onSubmitted();
         } catch (err) { await result.catch(() => {}); throw err; }
       }
       await hurry(result);
-      const avg = await result;
-      let sum = 0;
-      for (let i = 0; i < avg.length; i++) sum += avg[i];
-      if (!Number.isFinite(sum)) throw new Error("non-finite average");
-      return new Float64Array(avg);
+      return await result;
     } catch (err) {
-      ["staging", "cells", "modes", "room", "sub", "matrix", "raw"].forEach(drop);
+      ["staging", "cells", "modes", "room", "sub", "matrix", "raw", "tables"].forEach(drop);
+      dropPool();
       throw err;
     } finally {
       for (const b of own) b.destroy();
@@ -412,11 +657,13 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     ready: () => Boolean(gpu && gpu.ok),
 
     // Mean dB spectrum of the HRIR grid `[25][72][2][256]`.
-    averageGrid: (flat) => exclusive(() => averageDb(25, 0, 0, (_, temp) => ({ y: temp(upload(flat)), cellGain: 1 }))),
+    averageGrid: (flat) => exclusive(async () => Float64Array.from(await averageDb(25, 0, 0, (_, temp) => ({ y: temp(upload(flat)), cellGain: 1 })))),
 
     // DF average (dB per bin) over the engine's cells at elevation indices
-    // `eis`. `room`: see stageAshRoom.
-    calibrate({ onSubmitted, rawGrid, eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
+    // `eis`. `room`: see stageAshRoom. `design`: also design the calibration
+    // filter for these settings and, where covered, pass views of its folded log
+    // spectrum and FIR to `onDesign`.
+    calibrate({ design, onDesign, onSubmitted, rawGrid, eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
       const ex = ashMainCoreState.ex;
       const nb = ex.engine_modes(0);
       const perElev = NAZ * 2 * (NS + nb) * 4;
@@ -472,7 +719,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
             })) : null,
             roomGain
           };
-        }, onSubmitted);
+        }, onSubmitted, design, onDesign);
       });
     }
   };

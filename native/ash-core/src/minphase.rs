@@ -19,10 +19,42 @@ pub struct FactorBasis {
     /// remainders up to half; the others are their conjugates.
     a: Vec<Complex<f32>>,
     c: Vec<Complex<f32>>,
-    /// `[r][fir_len]`: twiddle, window and scale of each partial transform.
-    tw: Vec<Complex<f32>>,
     /// Both curves (ln), if the floor can apply for some factor in 0..1.
     floored: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+/// `[r][fir_len]`: twiddle, window and scale of each partial transform. They
+/// depend on nothing else, so they outlive the basis.
+pub struct Twiddles {
+    fir_len: usize,
+    simple: bool,
+    tw: Vec<Complex<f32>>,
+}
+
+impl Twiddles {
+    fn new(fir_len: usize, simple: bool) -> Twiddles {
+        let step = DF_NF / split_len(fir_len);
+        let fade = if simple { 0 } else { fir_len / 4 };
+        let len = fir_len - fade;
+        let window: Vec<f64> = (0..fir_len)
+            .map(|n| if n < fade { 1.0 } else { hann_window_value(2.0 * len as f64, (len + n - fade) as f64) } / DF_NF as f64)
+            .collect();
+        let tw = (0..=step / 2)
+            .flat_map(|r| {
+                let twice = if r == 0 || r == step / 2 { 1.0 } else { 2.0 };
+                window.iter().enumerate().map(move |(n, w)| {
+                    let (s, c) = (std::f64::consts::TAU * (n * r) as f64 / DF_NF as f64).sin_cos();
+                    Complex::new((twice * w * c) as f32, (twice * w * s) as f32)
+                })
+            })
+            .collect();
+        Twiddles { fir_len, simple, tw }
+    }
+}
+
+/// Length of the partial transforms.
+fn split_len(fir_len: usize) -> usize {
+    next_pow2(fir_len).max(4096)
 }
 
 /// Log magnitude -> log spectrum of the minimum-phase filter.
@@ -40,7 +72,7 @@ fn fold(cache: &mut Fft64Cache, ln: &[f64]) -> Vec<Complex<f64>> {
 impl FactorBasis {
     /// `a`, `c`: half spectra (ln); `c` may be empty.
     pub fn new(cache: &mut Fft64Cache, a: Vec<f64>, c: Vec<f64>, fir_len: usize, simple: bool) -> FactorBasis {
-        let m = next_pow2(fir_len).max(4096);
+        let m = split_len(fir_len);
         let step = DF_NF / m;
         // Linear in the factor, so the ends of 0..1 bound every bin.
         let at = |k: usize| c.get(k).copied().unwrap_or(0.0);
@@ -57,34 +89,28 @@ impl FactorBasis {
                 .collect()
         };
         let (sa, sc) = (split(&a), split(&c));
-        let fade = if simple { 0 } else { fir_len / 4 };
-        let len = fir_len - fade;
-        let window: Vec<f64> = (0..fir_len)
-            .map(|n| if n < fade { 1.0 } else { hann_window_value(2.0 * len as f64, (len + n - fade) as f64) } / DF_NF as f64)
-            .collect();
-        let tw = (0..=step / 2)
-            .flat_map(|r| {
-                let twice = if r == 0 || r == step / 2 { 1.0 } else { 2.0 };
-                window.iter().enumerate().map(move |(n, w)| {
-                    let (s, c) = (std::f64::consts::TAU * (n * r) as f64 / DF_NF as f64).sin_cos();
-                    Complex::new((twice * w * c) as f32, (twice * w * s) as f32)
-                })
-            })
-            .collect();
-        FactorBasis { fir_len, simple, m, a: sa, c: sc, tw, floored: (!safe).then_some((a, c)) }
+        FactorBasis { fir_len, simple, m, a: sa, c: sc, floored: (!safe).then_some((a, c)) }
     }
 
-    pub fn fir(&self, cache: &mut FftCache, cache64: &mut Fft64Cache, factor: f64) -> Vec<f32> {
+    /// From `a` as already folded and split elsewhere (js/ash-webgpu.js).
+    pub fn from_split(a: &[Complex<f32>], fir_len: usize, simple: bool) -> FactorBasis {
+        FactorBasis { fir_len, simple, m: split_len(fir_len), a: a.to_vec(), c: Vec::new(), floored: None }
+    }
+
+    pub fn fir(&self, cache: &mut FftCache, cache64: &mut Fft64Cache, twiddles: &mut Option<Twiddles>, factor: f64) -> Vec<f32> {
         let mut out = vec![0.0f32; self.fir_len];
         if let Some((a, c)) = &self.floored {
             let ln: Vec<f64> = a.iter().enumerate().map(|(k, v)| v * factor + c.get(k).copied().unwrap_or(0.0)).collect();
             min_phase_from_ln(cache64, &ln, DF_NF, self.fir_len, self.simple, &mut out);
             return out;
         }
+        if !twiddles.as_ref().is_some_and(|t| (t.fir_len, t.simple) == (self.fir_len, self.simple)) {
+            *twiddles = Some(Twiddles::new(self.fir_len, self.simple));
+        }
         // The first `m` outputs of the full transform, from one transform of
         // length `m` per remainder.
         let mut part = vec![Complex::new(0.0f32, 0.0); self.m];
-        for (r, tw) in self.tw.chunks_exact(self.fir_len).enumerate() {
+        for (r, tw) in twiddles.as_ref().unwrap().tw.chunks_exact(self.fir_len).enumerate() {
             let at = r * self.m..(r + 1) * self.m;
             let c = if self.c.is_empty() { &[][..] } else { &self.c[at.clone()] };
             exp_line(&self.a[at], c, factor as f32, &mut part);

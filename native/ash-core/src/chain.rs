@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::dsp::*;
 use crate::fft::*;
-use crate::minphase::FactorBasis;
+use crate::minphase::{FactorBasis, Twiddles};
 use crate::session::{Session, DF_HALF};
 use crate::spectrum::min_phase_from_ln;
 
@@ -99,7 +99,8 @@ pub struct Chain {
     pub out: Vec<f32>,
     grid: Option<LogGrid>,
     smoothed: Option<SmoothedDf>,
-    basis: Option<FactorBasis>,
+    pub basis: Option<FactorBasis>,
+    twiddles: Option<Twiddles>,
     /// The EQ is the product of these: calibration, room target, driver ear,
     /// headphone roll-off, loudness.
     parts: [EqPart; 5],
@@ -117,6 +118,7 @@ impl Chain {
     pub fn release_curve(&mut self) {
         self.smoothed = None;
         self.basis = None;
+        self.twiddles = None;
         self.parts = Default::default();
     }
 
@@ -210,7 +212,7 @@ impl Session {
 
     pub fn eq_factor(&mut self, factor: f64) {
         let basis = self.chain.basis.as_ref().expect("eq_basis first");
-        let fir = basis.fir(&mut self.fft_cache, &mut self.fft64_cache, factor);
+        let fir = basis.fir(&mut self.fft_cache, &mut self.fft64_cache, &mut self.chain.twiddles, factor);
         self.chain.set_part(0, fir);
     }
 

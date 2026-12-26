@@ -131,7 +131,7 @@ def main():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.chrome, headless=True,
                 args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-                      "--autoplay-policy=no-user-gesture-required", "--disable-webgpu"])
+                      "--autoplay-policy=no-user-gesture-required", "--disable-gpu"])
             print("Chromium", browser.version, "n =", args.reps, "times in us")
             for key in args.cases.split(","):
                 page = browser.new_page(service_workers="block")

@@ -390,6 +390,20 @@
           }
         };
 
+        // HRIR CTF reversal modes (upstream hrtf_df_cal_mode)
+        const retainCtf = hrtfDfCalMode === "Retain Diffuse-field" || hrtfDfCalMode === "Retain and level spectrum ends";
+        const eqSettings = (ctf) => ({
+          ctfDb: retainCtf ? ashCtfDb(ctf, hrtfDfCalMode === "Retain Diffuse-field" ? "plain" : "leveled") : null,
+          adjDb: ashCtfDb(ctf, "adj"),
+          eqParams: Float64Array.of(calibLowHz, calibHighHz, fs, calibSmoothN, Math.max(0.05, calibFactor), firLen,
+            isParametricCalib ? 2 : calibMethod.includes("Simple") ? 1 : 0)
+        });
+        const eqBasisKey = (p, { adjDb, ctfDb, eqParams }) => [p, adjDb, ctfDb, ...eqParams.map((v, i) => (i === 4 ? 0 : v))];
+        // Known by the time the calibration runs, except on the first load.
+        const eqFirsReady = Promise.all([eqFirPrefetch.room, eqFirPrefetch.pinna, eqFirPrefetch.lfComp, eqFirPrefetch.elf]);
+        let eqFirsNow = null;
+        eqFirsReady.then((firs) => { eqFirsNow = firs; }, () => {});
+
         // Everything up to the DF average depends only on these inputs; when
         // none changed since the last generation, only the EQ design, peak
         // and export below run again.
@@ -477,16 +491,36 @@
           // WebGPU when available, otherwise in the ash-core workers.
           await updateProg(58, "Stage 5/6: Integrated DF calibration (648-dir grid)...");
           if (gpu) {
-            let pending = deferBase;
+            let pending = deferBase, finishInputs = null;
+            const settings = eqSettings(prep.ctf);
             const finishBase = () => {
               if (!pending) return;
               if (gpuCells) core.engine_filter_cells(elevMask);
               prep.cropIndex = core.engine_finish_base(prep.avgMagB, tailCropDb);
               pending = false;
-              sendOutputs(cropFor(prep.cropIndex));
+              const crop = cropFor(prep.cropIndex);
+              sendOutputs(crop);
+              // The GPU is still at work: transform the render inputs meanwhile.
+              if (!outputsSent && eqFirsNow && !legacy.length) {
+                finishInputs = postAshSharedInputs(directions, crop, eqFirsNow.reduce((n, fir) => n + Math.max(0, (fir?.length || 0) - 1), firLen));
+              }
             };
             try {
               prep.avgDb = await gpu.calibrate({
+                design: isParametricCalib || settings.ctfDb ? null : {
+                  lowHz: calibLowHz, highHz: calibHighHz, fs, smoothN: calibSmoothN, factor: settings.eqParams[4], firLen,
+                  simple: settings.eqParams[6] === 1, adjDb: settings.adjDb
+                },
+                // Its filter becomes the calibration part of the EQ.
+                onDesign(spectrum, fir) {
+                  withAshMainHeap((ex, heap) => {
+                    ex.eq_basis_load(heap.put(spectrum), spectrum.length, firLen, settings.eqParams[6]);
+                    ex.eq_part(0, heap.put(fir), firLen);
+                  });
+                  ashEngineHolds.eqBasis = eqBasisKey(prep, settings);
+                  ashEngineHolds.eqParts[0] = settings.eqParams[4];
+                  ashEngineHolds.eqDone = false;
+                },
                 onSubmitted: finishBase, rawGrid: gpuCells ? built.flat : null,
                 eis, hp, cellsKey: cellsKey(),
                 room: roomHeld, hasSub: useSub, roomGain: roomHeld.gain / (prep.avgMagB > 0 ? prep.avgMagB : 1), nFft
@@ -495,6 +529,7 @@
               console.warn("WebGPU calibration failed, using WASM:", err);
             } finally {
               finishBase();
+              if (finishInputs) finishInputs();
             }
           }
           if (!prep.avgDb) prep.avgDb = await workers().dfCalibMean(eis, roomHeld, hp, nFft);
@@ -506,20 +541,12 @@
 
         // ---- EQ FIR: DF average -> level ends -> 1/12- and 1/N-octave
         // smoothing -> inverse -> minimum phase -> target/ear/loudness FIRs.
-        const [roomTargetFir, pinnaFir, lfCompFir, elfFir] = await Promise.all(
-          [eqFirPrefetch.room, eqFirPrefetch.pinna, eqFirPrefetch.lfComp, eqFirPrefetch.elf]);
+        const [roomTargetFir, pinnaFir, lfCompFir, elfFir] = await eqFirsReady;
         if (!pinnaFir || !elfFir) throw new Error("ASH EQ dataset missing (driver-ear/loudness FIR) — generation aborted (fail-closed).");
         const eqFirs = [roomTargetFir, pinnaFir, lfCompFir, elfFir].map((fir) => (fir && fir.length > 1 ? fir : null));
-        // HRIR CTF reversal modes (upstream hrtf_df_cal_mode)
-        let ctfDb = null;
-        if (hrtfDfCalMode === "Retain Diffuse-field" || hrtfDfCalMode === "Retain and level spectrum ends") {
-          ctfDb = ashCtfDb(ctf, hrtfDfCalMode === "Retain Diffuse-field" ? "plain" : "leveled");
-          if (!ctfDb) showToast("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
-        }
-        const adjDb = ashCtfDb(ctf, "adj");
-        const eqParams = Float64Array.of(calibLowHz, calibHighHz, fs, calibSmoothN, Math.max(0.05, calibFactor), firLen,
-          isParametricCalib ? 2 : calibMethod.includes("Simple") ? 1 : 0);
-        const putDesign = (heap) => [heap.put(prep.avgDb), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0, ctfDb ? heap.put(ctfDb) : 0];
+        const { ctfDb, adjDb, eqParams } = eqSettings(ctf);
+        if (retainCtf && !ctfDb) showToast("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
+        const putDesign = (heap) => [heap.put(Float64Array.from(prep.avgDb)), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0, ctfDb ? heap.put(ctfDb) : 0];
         // Unscaled outputs of the last settings, most recent first.
         const renderKey = JSON.stringify([cropSamples, directions, legacyEqBiquads, Array.from(eqParams)]);
         const renderRefs = [adjDb, ctfDb, ...eqFirs];
@@ -551,7 +578,7 @@
           if (isParametricCalib) setPart(0, prep.calibration.base);
           else {
             const factor = eqParams[4];
-            const basis = [prep, adjDb, ctfDb, ...eqParams.map((v, i) => (i === 4 ? 0 : v))];
+            const basis = eqBasisKey(prep, { adjDb, ctfDb, eqParams });
             if (!sameItems(held.eqBasis, basis)) {
               withAshMainHeap((ex, heap) => ex.eq_basis(...putDesign(heap)));
               held.eqBasis = basis;

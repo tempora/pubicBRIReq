@@ -1481,6 +1481,27 @@ function postAshSharedGrid(sofa, opts, hp, mirrored) {
   return Object.assign(finish, { ptr: cells, bytes: cells ? dirs * 8 * stride : 0, jobBytes: perJob * 8 * stride });
 }
 
+// Transform the render inputs for an EQ of `taps` on the workers. Returns null,
+// or a function that waits for them; no other batch may open before it is called.
+function postAshSharedInputs(directions, crop, taps) {
+  if (!ashWorkerPool.recs?.length || !ashSharedControl() || !directions.every(([ei]) => ei >= 0)) return null;
+  const ex = ashMainCoreState.ex;
+  const [n, hop, blocks, len, src, dst] = withAshMainHeap((_, heap) => {
+    const ptr = heap.out(Int32Array, 6);
+    ex.engine_inputs_begin(heap.put(Int32Array.from(directions.flat())), crop, taps, ptr);
+    return heap.read(Int32Array, ptr, 6);
+  });
+  if (4 * blocks > 64) { ex.engine_inputs_end(0); return null; }
+  scheduleAshPoolTeardown();
+  postAshSharedJobs(ASH_JOB_SLOTS.inputs, ASH_INPUT_ARGS, { src, len, n, hop, blocks, dst }, 4 * blocks, 4 * blocks);
+  return () => {
+    let ok = 0;
+    try { runAshSharedJobs(); ok = 1; } catch (err) { console.warn("Shared-memory transform failed, using one thread:", err); }
+    // After a timeout a worker may still write to the buffers: leave them staged.
+    if (ok) ex.engine_inputs_end(1);
+  };
+}
+
 // Output channels of an edit while the workers are still up: null, or a
 // function to call after runAshSharedJobs() that returns their peak.
 function postAshSharedRender(directions, crop, dst) {

@@ -1021,6 +1021,18 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
         ex.convolve_spectra(ex.engine_inputs_ptr() + job * (4 * n + 8), ex.engine_eq_spectrum_ptr(), n, lead, J.ptr, part);
         if (!sameBits(J.read().subarray(0, part), plain.subarray(at, at + part))) throw Error(`render job mismatch ${name}/${len}/${job}`);
       }
+      // Inputs transformed block by block, as the shared jobs do ahead of the EQ.
+      const V = allocOut(Int32Array, 6);
+      ex.engine_inputs_begin(D.ptr + offset, len, taps, V.ptr);
+      const [tn, thop, tcount, per, src, dst] = V.read();
+      for (let job = 0; job < 4 * tcount; job++) {
+        const start = (job % tcount) * thop;
+        ex.transform_block(src + 4 * (Math.floor(job / tcount) * per + start), Math.min(tn, per - start), tn, dst + job * (4 * tn + 8));
+      }
+      ex.engine_inputs_end(1);
+      if (ex.engine_inputs_ptr() !== dst || !sameBits(plain, read(2, 0))) throw Error(`staged input mismatch ${name}/${len}/${taps}`);
+      if (ex.engine_inputs_ptr() !== dst) throw Error("staged inputs were not used");
+      free(V);
       const [ei, az] = dirs[offset / 8], E = allocWrite(Float32Array, eq.slice(0, taps));
       ex.engine_render_input(ei, az, 0, len);
       const X = allocWrite(Float32Array, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), len).slice());

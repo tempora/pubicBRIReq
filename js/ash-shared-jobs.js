@@ -1,5 +1,5 @@
 /**
- * Grid, room and render jobs on the main core's shared memory. Loaded by the page and
+ * Grid, room, input and render jobs on the main core's shared memory. Loaded by the page and
  * by js/ash-worker.js. The page fills in a batch (js/ash-worker-pool.js
  * runAshSharedJobs), then both sides claim jobs until none are left. A job
  * copies its input into its own core's memory and its result straight into the
@@ -10,14 +10,15 @@
  * count, jobs done, jobs failed, arguments; from ASH_JOB_FLAGS on, one word
  * per job that is 1 once it is done.
  */
-const ASH_JOB_SLOTS = { room: 16, grid: 48, render: 400 };
-const ASH_JOB_FLAGS = { [ASH_JOB_SLOTS.room]: 80, [ASH_JOB_SLOTS.grid]: 144, [ASH_JOB_SLOTS.render]: 416 };
-const ASH_JOB_CTL_WORDS = 416 + 64;
+const ASH_JOB_SLOTS = { room: 16, grid: 48, render: 400, inputs: 480 };
+const ASH_JOB_FLAGS = { [ASH_JOB_SLOTS.room]: 80, [ASH_JOB_SLOTS.grid]: 144, [ASH_JOB_SLOTS.render]: 416, [ASH_JOB_SLOTS.inputs]: 496 };
+const ASH_JOB_CTL_WORDS = 496 + 64;
 const ASH_JOB_CLOSED = 1 << 30; // "next job" of a slot without a batch
 const ASH_ROOM_ARGS = ["src", "srcLen", "nFft", "dst", "spec", "sample", "sampleGroup", "sums", "fade", "fadeLen", "fadeStart", "delay", "sos", "nSec", "fb"];
 const ASH_GRID_ARGS = ["src", "dirs", "perJob", "nRecv", "irLen", "keep", "lp", "nSec", "dst", "cells", "stride", "stats", "hp", "hpSec", "fb"];
 
 const ASH_RENDER_ARGS = ["inputs", "eq", "n", "lead", "hop", "blocks", "dst", "crop", "peaks"];
+const ASH_INPUT_ARGS = ["src", "len", "n", "hop", "blocks", "dst"];
 
 function ashJobArgs(ctl, slot, names) {
   return Object.fromEntries(names.map((k, i) => [k, ctl[slot + 4 + i]]));
@@ -84,11 +85,21 @@ function ashRenderJob(ex, own, shared, a, j) {
   new Float32Array(shared, a.peaks, 4 * a.blocks)[j] = peak;
 }
 
+// Spectrum of one block of a render input.
+function ashInputJob(ex, own, shared, a, j) {
+  const from = (j % a.blocks) * a.hop, len = Math.min(a.n, a.len - from), half = a.n + 2;
+  const x = ashJobBuffer(ex, own, "inputIn", 4 * a.n), out = ashJobBuffer(ex, own, "inputOut", 4 * half);
+  new Float32Array(ex.memory.buffer, x, len).set(new Float32Array(shared, a.src + 4 * (Math.floor(j / a.blocks) * a.len + from), len));
+  ex.transform_block(x, len, a.n, out);
+  new Float32Array(shared, a.dst + 4 * j * half, half).set(new Float32Array(ex.memory.buffer, out, half));
+}
+
 // Claim and run jobs until every slot is empty, calling `between` after each.
 // The next batch may open, and the memory may have grown, between any two claims.
 function ashRunSharedJobs(ex, own, memory, ctl, between) {
   for (const [slot, names, job] of [[ASH_JOB_SLOTS.room, ASH_ROOM_ARGS, ashRoomJob], [ASH_JOB_SLOTS.grid, ASH_GRID_ARGS, ashGridJob],
-    [ASH_JOB_SLOTS.render, ASH_RENDER_ARGS, ashRenderJob]]) {
+    [ASH_JOB_SLOTS.render, ASH_RENDER_ARGS, ashRenderJob],
+    [ASH_JOB_SLOTS.inputs, ASH_INPUT_ARGS, ashInputJob]]) {
     for (;;) {
       const i = Atomics.add(ctl, slot, 1);
       if (i >= Atomics.load(ctl, slot + 1)) break;

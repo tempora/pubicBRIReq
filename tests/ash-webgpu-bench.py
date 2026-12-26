@@ -88,6 +88,42 @@ BENCH = """async () => {
   }
 }"""
 
+# Error (dB) of the filter designed on the GPU against the double-precision
+# design of the same average, over the settings that change the shader's work.
+DESIGN = """async () => {
+  const calibrate = ashWebGpu.calibrate, set = (id, v) => { document.getElementById(id).value = String(v); };
+  let got, args;
+  ashWebGpu.calibrate = async (x) => {
+    args = x.design;
+    got = null;
+    const avg = await calibrate({...x, onDesign(s, f) { got = {fir: f.slice()}; x.onDesign(s, f); }});
+    if (got) got.avg = Float64Array.from(avg);
+    return avg;
+  };
+  const rows = [];
+  try {
+    for (const [id, v] of [["advCalibFactor", 0.5], ["advCalibSmoothN", 3], ["advCalibSmoothN", 24], ["advGeneralFirLen", 8192],
+        ["advGeneralFirLen", 700], ["advCalibMethod", "Min. Phase FIR - Simple"]]) {
+      set(id, v);
+      ashPrepared = null;
+      await synthesizeAsh4chBrir();
+      if (!got) throw Error("no GPU design for " + id + "=" + v);
+      const p = Float64Array.of(args.lowHz, args.highHz, args.fs, args.smoothN, args.factor, args.firLen, args.simple ? 1 : 0);
+      const ref = withAshMainHeap((ex, heap) => {
+        const n = ex.eq_design(heap.put(got.avg), heap.put(p), args.adjDb ? heap.put(args.adjDb) : 0, 0, 0, 0, 0);
+        return heap.read(Float32Array, ex.eq_ptr(), n);
+      });
+      releaseAshEdits();
+      let e = 0, s = 0;
+      ref.forEach((y, i) => { e += (got.fir[i] - y) ** 2; s += y * y; });
+      rows.push([id + "=" + v, 10 * Math.log10(e / s)]);
+    }
+  } finally {
+    ashWebGpu.calibrate = calibrate;
+  }
+  return rows;
+}"""
+
 HASH = """() => Promise.all(state.brirRawChannels.map(async x => {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", x));
   return Array.from(bytes, v => v.toString(16).padStart(2, "0")).join("");
@@ -159,6 +195,9 @@ def main():
             if rev:
                 for k, rows in totals.items():
                     report(k or "local", rows)
+            design = pages[None].evaluate(DESIGN)
+            print("GPU filter design vs CPU, dB:", [(name, round(db, 1)) for name, db in design])
+            assert all(db <= -110 for _, db in design)
             assert not errors, errors
             browser.close()
     finally:

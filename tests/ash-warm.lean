@@ -187,4 +187,109 @@ theorem pairedFold {α β ι : Type} (left : α → ι → α) (right : β → �
   | nil => rfl
   | cons _ _ ih => exact ih _ _
 
+/-
+  GPU transforms (js/ash-webgpu.js). An invocation holds 4 values, a workgroup
+  runs one 256-point transform in rounds separated by barriers.
+-/
+
+-- Length R*M as two passes: input R*a + b, output c + M*d. The phase splits
+-- into a length M transform over a, a twiddle, and a length R transform over b.
+-- R = M = 256 is the filter design; R = 4 is one radix-4 step.
+theorem twoPass (R M a b c d : Nat) :
+    ((R * a + b) * (c + M * d)) % (R * M) =
+      (R * ((a * c) % M) + b * c + M * ((b * d) % R)) % (R * M) := by
+  have expand : (R * a + b) * (c + M * d) =
+      R * (a * c) + b * c + M * (b * d) + R * M * (a * d) := by
+    simp only [Nat.add_mul, Nat.mul_add, Nat.mul_assoc, Nat.mul_left_comm, Nat.add_assoc,
+      Nat.add_left_comm, Nat.add_comm]
+  rw [expand, Nat.add_mul_mod_self_left]
+  rw [← Nat.mul_mod_mul_left R (a * c) M, ← Nat.mul_mod_mul_left M (b * d) R, Nat.mul_comm M R]
+  rw [Nat.add_mod_mod, Nat.add_assoc (_ % _), Nat.mod_add_mod, ← Nat.add_assoc]
+
+-- Workgroups of a pass write disjoint outputs, so all of them may run at once
+-- (`schedule` covers any order). The second pass writes c + M*d from group c.
+theorem groupsDisjoint {M c c' d d' : Nat} (hc : c < M) (hc' : c' < M)
+    (same : c + M * d = c' + M * d') : c = c' ∧ d = d' := by
+  have h := congrArg (· % M) same
+  simp only [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hc, Nat.mod_eq_of_lt hc'] at h
+  subst h
+  exact ⟨rfl, Nat.eq_of_mul_eq_mul_left (by omega) (Nat.add_left_cancel same)⟩
+
+-- Rows of the calibration spectra: bin k is stored at (k % 256) * 129 + k / 256.
+-- No two of the 32769 bins share a place.
+theorem rowsInjective {k l : Nat} (hk : k ≤ 32768) (hl : l ≤ 32768)
+    (same : k % 256 * 129 + k / 256 = l % 256 * 129 + l / 256) : k = l := by
+  omega
+
+-- A zero-padded 256-sample input: bin 256*q + r needs one 256-point transform
+-- of the input twiddled by n*r. Rows r are independent of each other.
+theorem prunedRow (n q r : Nat) :
+    (n * (256 * q + r)) % 65536 = (256 * ((n * q) % 256) + n * r) % 65536 :=
+  partialInverse 256 256 n q r
+
+-- Lower bound on rounds, for ANY algorithm in which an invocation reads at
+-- most w values between two barriers. `reads s x` are the values that value x
+-- of round s + 1 is computed from.
+def inputs {α : Type} (first : α → Nat) (reads : Nat → α → List α) : Nat → α → List Nat
+  | 0, x => [first x]
+  | s + 1, x => (reads s x).flatMap (inputs first reads s)
+
+theorem reach {α : Type} (first : α → Nat) (reads : Nat → α → List α) (w : Nat)
+    (fan : ∀ s x, (reads s x).length ≤ w) (s : Nat) (x : α) :
+    (inputs first reads s x).length ≤ w ^ s := by
+  induction s generalizing x with
+  | zero => simp [inputs]
+  | succ s ih =>
+    have sum : ∀ l : List α, (l.flatMap (inputs first reads s)).length ≤ l.length * w ^ s := by
+      intro l
+      induction l with
+      | nil => simp
+      | cons a l il =>
+        have := ih a
+        simp only [List.flatMap_cons, List.length_append, List.length_cons, Nat.add_mul, Nat.one_mul]
+        omega
+    calc (inputs first reads (s + 1) x).length
+        ≤ (reads s x).length * w ^ s := sum _
+      _ ≤ w * w ^ s := Nat.mul_le_mul_right _ (fan s x)
+      _ = w ^ (s + 1) := by rw [Nat.pow_succ, Nat.mul_comm]
+
+theorem distinct (n : Nat) (l : List Nat) (all : ∀ i, i < n → i ∈ l) : n ≤ l.length := by
+  induction n generalizing l with
+  | zero => omega
+  | succ n ih =>
+    have here := all n (by omega)
+    have rest := ih (l.erase n) fun i hi =>
+      (List.mem_erase_of_ne (by omega)).mpr (all i (by omega))
+    rw [List.length_erase_of_mem here] at rest
+    have := List.length_pos_of_mem here
+    omega
+
+-- Every output of a transform depends on all n inputs, since no DFT weight is
+-- zero. So n <= w^s.
+theorem roundsNeeded {α : Type} (first : α → Nat) (reads : Nat → α → List α) (w n s : Nat)
+    (fan : ∀ s x, (reads s x).length ≤ w) (x : α)
+    (all : ∀ i, i < n → i ∈ inputs first reads s x) : n ≤ w ^ s :=
+  Nat.le_trans (distinct n _ all) (reach first reads w fan s x)
+
+-- With 4 values per invocation the 256-point transforms cannot take fewer
+-- than the 4 rounds they use, nor the 65536-point ones fewer than 8 (4 per
+-- pass). Wider invocations need fewer rounds, but ran slower when measured:
+-- this bounds rounds, not time.
+theorem fourRounds {s : Nat} (h : 256 ≤ 4 ^ s) : 4 ≤ s := by
+  have : 4 ^ 4 ≤ 4 ^ s := h
+  exact (Nat.pow_le_pow_iff_right (by decide)).mp this
+
+theorem eightRounds {s : Nat} (h : 65536 ≤ 4 ^ s) : 8 ≤ s := by
+  have : 4 ^ 8 ≤ 4 ^ s := h
+  exact (Nat.pow_le_pow_iff_right (by decide)).mp this
+
+-- The render inputs do not depend on the filter being designed, only on its
+-- length, so they are transformed while the GPU works.
+theorem overlap {State Inputs Filter Output : Type} (transform : State → Nat → Inputs)
+    (design : State → Filter) (length : Filter → Nat) (render : Inputs → Filter → Output)
+    (st : State) (known : Nat) (h : length (design st) = known) :
+    render (transform st known) (design st) =
+      render (transform st (length (design st))) (design st) := by
+  rw [h]
+
 end AshWarm

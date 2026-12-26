@@ -193,6 +193,14 @@ pub extern "C" fn eq_basis(avg_ptr: usize, params_ptr: usize, adj_ptr: usize, ct
     }
 }
 
+/// A basis designed on the GPU (js/ash-webgpu.js), `[remainder][partial length]`
+/// complex, `len` floats.
+#[no_mangle]
+pub extern "C" fn eq_basis_load(ptr: usize, len: i32, fir_len: i32, simple: i32) {
+    let a = unsafe { std::slice::from_raw_parts(ptr as *const Complex<f32>, n32(len) / 2) };
+    sess().chain.basis = Some(minphase::FactorBasis::from_split(a, n32(fir_len), simple != 0));
+}
+
 /// Calibration FIR for a factor, as part 0 of the EQ.
 #[no_mangle]
 pub extern "C" fn eq_factor(factor: f64) {
@@ -540,6 +548,29 @@ pub extern "C" fn engine_render(dirs_ptr: usize, n_dirs: i32, crop: i32, legacy_
 pub extern "C" fn render_channel(input_ptr: usize, len: i32, eq_ptr: usize, eq_len: i32, out_ptr: usize) -> f32 {
     let n = n32(len);
     unsafe { sess().render_channel(sl_f32_c(input_ptr, n), sl_f32_c(eq_ptr, n32(eq_len)), sl_f32(out_ptr, n)) }
+}
+
+/// Stage the inputs of two directions for an EQ of `taps`, to be transformed by
+/// `transform_block`. Writes `[transform length, samples per block, blocks per
+/// channel, samples per channel, input address, spectrum address]`.
+#[no_mangle]
+pub extern "C" fn engine_inputs_begin(dirs_ptr: usize, crop: i32, taps: i32, out_ptr: usize) {
+    let v = sess().engine.inputs_begin(unsafe { sl_i32_c(dirs_ptr, 4) }, n32(crop), n32(taps));
+    unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut i32, 6) }.copy_from_slice(&v.map(|v| v as i32));
+}
+
+/// Every staged block has been transformed (`ok` 0: drop them).
+#[no_mangle]
+pub extern "C" fn engine_inputs_end(ok: i32) {
+    sess().engine.inputs_end(ok != 0);
+}
+
+/// Half spectrum of `len` samples, zero-padded to `n`.
+#[no_mangle]
+pub extern "C" fn transform_block(ptr: usize, len: i32, n: i32, out_ptr: usize) {
+    let n = n32(n);
+    let out = unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut Complex<f32>, n / 2 + 1) };
+    sess().fft_cache.rfft_c(unsafe { sl_f32_c(ptr, n32(len)) }, n, out);
 }
 
 /// Prepare rendering two directions with the current EQ through

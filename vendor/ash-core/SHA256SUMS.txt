@@ -1,1 +1,1 @@
-aea9643b16ec18faaa27dd7422fc5ed8e3e4c6fc5a69593749632a83f8fef2ea *ash-core-simd.wasm
+fd970f2b5b3a2a60c31543eb54e2da93fedb39bebeea37aea40bd1e1b5ee31b9 *ash-core-simd.wasm

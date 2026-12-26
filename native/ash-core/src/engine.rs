@@ -80,6 +80,8 @@ impl Blocks {
 pub struct Engine {
     stereo: Option<StereoInputs>,
     eq_plan: Option<ConvPlan>,
+    /// Inputs being transformed by others, and their samples.
+    staged: Option<(StereoInputs, Vec<f32>)>,
     /// Largest certified initial floor for replaying a zero-seeded scan.
     pub replay_floor: f64,
     /// `[elev][azim][ear][256]`, as built from the dataset.
@@ -130,6 +132,24 @@ impl Engine {
     pub fn release_inputs(&mut self) {
         self.stereo = None;
         self.eq_plan = None;
+    }
+
+    pub fn inputs_begin(&mut self, dirs: &[i32], crop: usize, taps: usize) -> [usize; 6] {
+        let blocks = Blocks::new(crop, taps);
+        self.filter_cells(elev_mask(dirs));
+        let len = blocks.lead + crop;
+        let mut x = vec![0.0; 4 * len];
+        for (i, x) in x.chunks_exact_mut(len).enumerate().filter(|(i, _)| dirs[i & !1] >= 0) {
+            x[blocks.lead..].copy_from_slice(&self.channel(dirs[i & !1] as usize, dirs[i | 1] as usize, i % 2, crop));
+        }
+        let bins = vec![Complex::default(); 4 * blocks.count * (blocks.n / 2 + 1)];
+        let at = [x.as_ptr() as usize, bins.as_ptr() as usize];
+        self.staged = Some((StereoInputs { dirs: dirs.try_into().unwrap(), crop, blocks, bins }, x));
+        [blocks.n, blocks.hop, blocks.count, len, at[0], at[1]]
+    }
+
+    pub fn inputs_end(&mut self, ok: bool) {
+        self.stereo = self.staged.take().filter(|_| ok).map(|s| s.0);
     }
 
     /// Addresses of the spectra of the last `engine_render_begin`: inputs, EQ.
