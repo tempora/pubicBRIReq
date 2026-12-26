@@ -172,9 +172,9 @@ async function ashWHandleWasm(m, progress) {
       const x = awAlloc(ex, Float32Array, channel), h = awAlloc(ex, Float32Array, m.eq);
       const out = awOut(ex, Float32Array, n);
       try {
-        ex.convolve_f32(x.ptr, n, h.ptr, m.eq.length, out.ptr, n);
+        const peak = ex.render_channel(x.ptr, n, h.ptr, m.eq.length, out.ptr);
         channel.set(out.read());
-        return { channel, peak: ex.engine_channel_peak(out.ptr, n), transfer: [channel.buffer] };
+        return { channel, peak, transfer: [channel.buffer] };
       } finally {
         awFree(ex, x); awFree(ex, h); awFree(ex, out);
       }

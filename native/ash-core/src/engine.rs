@@ -26,17 +26,60 @@ struct Base {
 }
 
 // Four unscaled input spectra for the current preparation. The EQ may
-// change freely as long as it still selects the same padded FFT length.
+// change freely as long as it still selects the same blocks.
 struct StereoInputs {
     dirs: [i32; 4],
     crop: usize,
-    n: usize,
+    blocks: Blocks,
+    /// `[dir][ear][block][n / 2 + 1]`
     bins: Vec<Complex<f32>>,
+}
+
+/// Overlap-save blocks of one output channel: each is `hop` samples from
+/// `lead` on of a transform of length `n`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Blocks {
+    pub n: usize,
+    pub lead: usize,
+    pub hop: usize,
+    pub count: usize,
+}
+
+impl Blocks {
+    fn new(crop: usize, taps: usize) -> Blocks {
+        let lead = taps.saturating_sub(1);
+        let whole = conv_len(crop + lead);
+        let n = conv_len(3 * taps).max(36864);
+        if whole <= n {
+            return Blocks { n: whole, lead: 0, hop: crop.max(1), count: 1 };
+        }
+        let hop = n - lead;
+        Blocks { n, lead, hop, count: crop.div_ceil(hop) }
+    }
+
+    /// Spectra of the blocks of one input, `[block][n / 2 + 1]`.
+    fn transform(&self, cache: &mut FftCache, input: &[f32], bins: &mut [Complex<f32>]) {
+        let mut x = vec![0.0; self.lead];
+        x.extend_from_slice(input);
+        for (b, dst) in bins.chunks_exact_mut(self.n / 2 + 1).enumerate() {
+            let x = &x[b * self.hop..];
+            cache.rfft_c(&x[..self.n.min(x.len())], self.n, dst);
+        }
+    }
+
+    /// The output for those spectra; `full` holds `n` samples.
+    fn output(&self, cache: &mut FftCache, bins: &[Complex<f32>], eq: &ConvPlan, full: &mut [f32], out: &mut [f32]) {
+        for (part, bins) in out.chunks_mut(self.hop).zip(bins.chunks_exact(self.n / 2 + 1)) {
+            cache.convolve_spectra(bins, &eq.spec, self.n, full);
+            part.copy_from_slice(&full[self.lead..][..part.len()]);
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Engine {
     stereo: Option<StereoInputs>,
+    eq_plan: Option<ConvPlan>,
     /// Largest certified initial floor for replaying a zero-seeded scan.
     pub replay_floor: f64,
     /// `[elev][azim][ear][256]`, as built from the dataset.
@@ -56,6 +99,8 @@ pub struct Engine {
     pub base: Vec<f32>,
     /// Per base channel: largest L2 norm of 512 samples from `EARLY - 256` on.
     base_near: Vec<f64>,
+    /// Per base channel: spectrum of its first `EARLY` samples, length `2 * EARLY`.
+    base_heads: Vec<Vec<Complex<f32>>>,
     /// Per base channel: energy per 256-sample block.
     base_blocks: Vec<Vec<f64>>,
     sub: Option<SubAlign>,
@@ -84,6 +129,12 @@ pub struct LfParams<'a> {
 impl Engine {
     pub fn release_inputs(&mut self) {
         self.stereo = None;
+        self.eq_plan = None;
+    }
+
+    /// Addresses of the spectra of the last `engine_render_begin`: inputs, EQ.
+    pub fn spectra(&self) -> (usize, usize) {
+        (self.stereo.as_ref().map_or(0, |s| s.bins.as_ptr() as usize), self.eq_plan.as_ref().map_or(0, |p| p.spec.as_ptr() as usize))
     }
 
     fn stride(&self) -> usize {
@@ -266,6 +317,7 @@ impl Session {
         e.base.clear();
         e.base_near.clear();
         e.base_blocks.clear();
+        e.base_heads.clear();
         if !e.room.is_empty() || e.has_sub {
             let channels = (e.room.len() / nfft).max(2);
             e.base.resize(channels * nfft, 0.0);
@@ -282,6 +334,9 @@ impl Session {
                 let from = (EARLY - BLOCK) / BLOCK;
                 e.base_near.push(blocks[from..].windows(2).map(|w| w[0] + w[1]).fold(0.0, f64::max).sqrt());
                 e.base_blocks.push(blocks);
+                let mut head = vec![Complex::default(); EARLY + 1];
+                self.fft_cache.rfft_c(&base[..EARLY.min(nfft)], 2 * EARLY, &mut head);
+                e.base_heads.push(head);
             }
         }
 
@@ -326,16 +381,17 @@ impl Session {
         // Base channels: exact early part, and a bound on the rest.
         let span = eq.len().div_ceil(BLOCK) + 1;
         let mut x = [0.0f32; 2 * EARLY]; // zeros, then the input
+        let head = ConvPlan::build(&mut self.fft_cache, &taps, 2 * EARLY);
         let base: Vec<Base> = e
-            .base
-            .chunks_exact(e.nfft.max(1))
+            .base_heads
+            .iter()
             .zip(&e.base_near)
             .zip(&e.base_blocks)
             .map(|((b, &window), blocks)| {
+                let mut full = [0.0f32; 2 * EARLY];
+                self.fft_cache.convolve_spectra(b, &head.spec, 2 * EARLY, &mut full);
                 let mut out = [0.0f32; EARLY];
-                x[EARLY..].fill(0.0);
-                x[EARLY..][..early.min(b.len())].copy_from_slice(&b[..early.min(b.len())]);
-                fir_add(&x, &taps, 0, EARLY, &mut out[..early]);
+                out[..early].copy_from_slice(&full[..early]);
                 let mut run = 0.0;
                 let long = (0..blocks.len())
                     .map(|i| {
@@ -448,56 +504,75 @@ impl Session {
     }
 
     /// Equalized, cropped channels of `dirs` (elevation, azimuth index pairs;
-    /// elevation < 0 = silent) into `chain.out`, `[dir][ear][crop]`. Returns
-    /// their peak.
-    pub fn engine_render(&mut self, dirs: &[i32], crop: usize, legacy: &[f64]) -> f32 {
-        let mut e = std::mem::take(&mut self.engine);
-        e.filter_cells(elev_mask(dirs));
-        let eq = std::mem::take(&mut self.chain.eq);
-        let n = next_pow2(crop + eq.len().saturating_sub(1)).max(2);
-        let plan = ConvPlan::build(&mut self.fft_cache, &eq, n);
-        let half = n / 2 + 1;
-        // Keep surround captures on the streaming path. Bound the cache
-        // even for user-supplied FIRs (four 262144-point real transforms).
-        let reuse = dirs.len() == 4 && n <= 262144;
-        if reuse && !e.stereo.as_ref().is_some_and(|s| s.dirs == dirs && s.crop == crop && s.n == n) {
-            let mut bins = vec![Complex::default(); 4 * half];
-            for (i, dst) in bins.chunks_exact_mut(half).enumerate() {
-                let elev = dirs[i & !1];
-                if elev >= 0 {
-                    let x = e.channel(elev as usize, dirs[i | 1] as usize, i % 2, crop);
-                    self.fft_cache.convolution_input(&x, n, dst);
-                }
-            }
-            e.stereo = Some(StereoInputs { dirs: dirs.try_into().unwrap(), crop, n, bins });
-        }
+    /// elevation < 0 = silent) into `to`, else `chain.out`, `[dir][ear][crop]`.
+    /// Returns their peak.
+    pub fn engine_render(&mut self, dirs: &[i32], crop: usize, legacy: &[f64], to: Option<&mut [f32]>) -> f32 {
+        let mut own = std::mem::take(&mut self.chain.out);
+        let out = to.unwrap_or_else(|| {
+            own.resize(dirs.len() * crop, 0.0);
+            &mut own
+        });
+        out.fill(0.0);
+        let blocks = if dirs.len() == 4 {
+            self.engine_render_begin(dirs, crop)
+        } else {
+            // Surround captures are transformed one by one.
+            self.engine.filter_cells(elev_mask(dirs));
+            let n = conv_len(crop + self.chain.eq.len().saturating_sub(1));
+            self.engine.eq_plan = Some(ConvPlan::build(&mut self.fft_cache, &self.chain.eq, n));
+            Blocks { n, lead: 0, hop: crop, count: 1 }
+        };
+        let e = std::mem::take(&mut self.engine);
+        let plan = e.eq_plan.as_ref().unwrap();
         let mut full = std::mem::take(&mut self.full_scratch);
-        full.resize(n, 0.0);
-        let mut out = std::mem::take(&mut self.chain.out);
-        out.clear();
-        out.resize(dirs.len() * crop, 0.0);
+        full.resize(blocks.n, 0.0);
         let mut peak = 0.0f32;
-        for (i, out) in out.chunks_exact_mut(crop.max(1)).enumerate() {
-            let (elev, az) = (dirs[i & !1], dirs[i | 1] as usize);
-            if elev < 0 {
-                continue;
-            }
-            if let Some(s) = e.stereo.as_ref().filter(|_| reuse) {
-                let input = &s.bins[i * half..][..half];
-                self.fft_cache.convolve_input(ConvInput::Spectrum(input), &plan, &mut full);
+        for (i, out) in out.chunks_exact_mut(crop.max(1)).enumerate().filter(|(i, _)| dirs[i & !1] >= 0) {
+            if dirs.len() == 4 {
+                let bins = &e.stereo.as_ref().unwrap().bins[i * blocks.count * (blocks.n / 2 + 1)..];
+                blocks.output(&mut self.fft_cache, bins, plan, &mut full, out);
             } else {
-                let x = e.channel(elev as usize, az, i % 2, crop);
-                self.fft_cache.convolve_real_c(&x, &plan, &mut full);
+                let x = e.channel(dirs[i & !1] as usize, dirs[i | 1] as usize, i % 2, crop);
+                self.fft_cache.convolve_real_c(&x, plan, &mut full);
+                out.copy_from_slice(&full[..crop]);
             }
-            out.copy_from_slice(&full[..crop]);
             legacy_eq_inplace(out, legacy);
             peak = peak.max(max_abs_f32(out));
         }
         self.engine = e;
-        self.chain.eq = eq;
-        self.chain.out = out;
+        self.chain.out = own;
         self.full_scratch = full;
         peak
+    }
+
+    /// Transform the EQ, and the inputs of two directions unless they are held
+    /// from the last call.
+    pub fn engine_render_begin(&mut self, dirs: &[i32], crop: usize) -> Blocks {
+        let blocks = Blocks::new(crop, self.chain.eq.len());
+        let mut e = std::mem::take(&mut self.engine);
+        e.eq_plan = Some(ConvPlan::build(&mut self.fft_cache, &self.chain.eq, blocks.n));
+        if !e.stereo.as_ref().is_some_and(|s| s.dirs == dirs && s.crop == crop && s.blocks == blocks) {
+            e.filter_cells(elev_mask(dirs));
+            let len = blocks.count * (blocks.n / 2 + 1);
+            let mut bins = vec![Complex::default(); 4 * len];
+            for (i, bins) in bins.chunks_exact_mut(len).enumerate().filter(|(i, _)| dirs[i & !1] >= 0) {
+                let x = e.channel(dirs[i & !1] as usize, dirs[i | 1] as usize, i % 2, crop);
+                blocks.transform(&mut self.fft_cache, &x, bins);
+            }
+            e.stereo = Some(StereoInputs { dirs: dirs.try_into().unwrap(), crop, blocks, bins });
+        }
+        self.engine = e;
+        blocks
+    }
+
+    /// One channel of `engine_render` from its input; returns its peak.
+    pub fn render_channel(&mut self, input: &[f32], eq: &[f32], out: &mut [f32]) -> f32 {
+        let blocks = Blocks::new(input.len(), eq.len());
+        let mut bins = vec![Complex::default(); blocks.count * (blocks.n / 2 + 1)];
+        blocks.transform(&mut self.fft_cache, input, &mut bins);
+        let plan = ConvPlan::build(&mut self.fft_cache, eq, blocks.n);
+        blocks.output(&mut self.fft_cache, &bins, &plan, &mut vec![0.0; blocks.n], out);
+        max_abs_f32(out)
     }
 
     /// dB sum over engine cells times `gain` plus their base channels, for the

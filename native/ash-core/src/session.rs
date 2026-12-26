@@ -50,6 +50,8 @@ pub struct Session {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     pub df_soa: Option<DfSoaState>,
     pub full_scratch: Vec<f32>,
+    /// Export resampler (dsp.rs).
+    pub phases: Phases,
     // gaussian
     smooth: Vec<f32>,
     // CTF reference matrix
@@ -71,6 +73,7 @@ impl Default for Session {
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             df_soa: None,
             full_scratch: Vec::new(),
+            phases: Phases::default(),
             smooth: Vec::new(),
             ctf_ref: Vec::new(),
             ctf_nch: 0,

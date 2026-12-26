@@ -190,8 +190,11 @@
 
   new MutationObserver(buildList).observe(spaceSelect, { childList: true });
   // Undo and restore set the selects without events, then update these labels.
+  // Generations also write them, so redraw once per frame, after the BRIR.
+  let queued = 0;
+  const syncSoon = () => { queued ||= requestAnimationFrame(() => { queued = 0; sync(); }); };
   for (const id of ["ashRoomStatusPill", "ashListenerStatusPill", "ashSofaMetaBox"]) {
-    new MutationObserver(sync).observe($(id), { childList: true, characterData: true, subtree: true });
+    new MutationObserver(syncSoon).observe($(id), { childList: true, characterData: true, subtree: true });
   }
   new MutationObserver(sync).observe($("ashListenerSelect"), { childList: true });
   new MutationObserver(sync).observe(panel, { attributes: true, attributeFilter: ["hidden"] });

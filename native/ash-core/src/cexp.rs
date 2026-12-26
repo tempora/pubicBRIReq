@@ -80,3 +80,40 @@ fn cexp2(re: core::arch::wasm32::v128, im: core::arch::wasm32::v128) -> (core::a
     let cos = v128_xor(v128_bitselect(s, c, odd), sign(i64x2_add(t, one)));
     (f64x2_mul(mag, cos), f64x2_mul(mag, sin))
 }
+
+/// Real and imaginary part of `exp(re + i im)` in single precision, for
+/// |im| < 1e4 (polynomials and split constants from Cephes).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub fn cexp4(re: core::arch::wasm32::v128, im: core::arch::wasm32::v128) -> (core::arch::wasm32::v128, core::arch::wasm32::v128) {
+    use core::arch::wasm32::*;
+    let k = f32x4_splat;
+    let madd = |a, b, c| f32x4_add(f32x4_mul(a, b), c);
+    // Adding 1.5 * 2^23 rounds to an integer and leaves it in the low bits.
+    let magic = k(12582912.0);
+
+    let x = f32x4_pmin(f32x4_pmax(re, k(-30.0)), k(30.0));
+    let t = madd(x, k(std::f32::consts::LOG2_E), magic);
+    let n = f32x4_sub(t, magic);
+    let r = madd(n, k(2.121_944_4e-4), madd(n, k(-0.693_359_375), x));
+    let mut p = k(1.987_569_1e-4);
+    for c in [1.398_199_9e-3, 8.333_452e-3, 4.166_579_6e-2, 1.666_666_5e-1, 0.5, 1.0, 1.0] {
+        p = madd(p, r, k(c));
+    }
+    let mag = f32x4_mul(p, i32x4_shl(i32x4_add(t, i32x4_splat(127)), 23));
+
+    let t = madd(im, k(std::f32::consts::FRAC_2_PI), magic);
+    let n = f32x4_sub(t, magic);
+    let y = madd(n, k(-7.549_79e-8), madd(n, k(-4.837_513e-4), madd(n, k(-1.570_312_5), im)));
+    let y2 = f32x4_mul(y, y);
+    let s = madd(madd(k(-1.951_529_6e-4), y2, k(8.332_161e-3)), y2, k(-1.666_665_5e-1));
+    let s = madd(f32x4_mul(y, y2), s, y);
+    let c = madd(madd(k(2.443_315_7e-5), y2, k(-1.388_731_6e-3)), y2, k(4.166_664_6e-2));
+    let c = madd(madd(c, y2, k(-0.5)), y2, k(1.0));
+    let one = i32x4_splat(1);
+    let odd = i32x4_eq(v128_and(t, one), one);
+    let sign = |q| i32x4_shl(u32x4_shr(q, 1), 31);
+    let sin = v128_xor(v128_bitselect(c, s, odd), sign(t));
+    let cos = v128_xor(v128_bitselect(s, c, odd), sign(i32x4_add(t, one)));
+    (f32x4_mul(mag, cos), f32x4_mul(mag, sin))
+}

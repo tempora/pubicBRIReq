@@ -15,6 +15,8 @@ const { instance } = await WebAssembly.instantiate(bytes, {});
 const ex = instance.exports;
 if (ex.abi_version() !== 2) { console.error("ABI mismatch (want 2)"); process.exit(1); }
 
+const sameBits = (a, b) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+
 // ---------- deterministic rng ----------
 let seed = 123456789;
 const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x40000000 - 1; };
@@ -701,7 +703,34 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
     const fresh = designBits();
     if (!edited.every((v,k) => v === fresh[k])) throw Error(`stale smoothed DF at index ${i}`);
   }
-  for (const x of [A, T, P]) free(x);
+  // Factor edits from one basis against the double-precision design, with and
+  // without a retained CTF, and with a CTF deep enough to reach the level floor.
+  const adj = allocWrite(Float64Array, avgDb.map((_, k) => Math.sin(k * 0.002)));
+  const ctfs = [null, avgDb.map((_, k) => 2 * Math.cos(k * 0.003)), avgDb.map((_, k) => (k > 30000 ? -190 : 0))];
+  for (const [taps, simple, ctf] of [[4096, 0, 0], [4096, 0, 1], [2048, 1, 2], [8192, 0, 0], [300, 1, 1]]) {
+    const C = ctfs[ctf] ? allocWrite(Float64Array, ctfs[ctf]) : null, params = (f) => Float64Array.of(10, 19500, 44100, 6, f, taps, simple);
+    P.view().set(params(1));
+    ex.eq_basis(A.ptr, P.ptr, adj.ptr, C ? C.ptr : 0);
+    ex.eq_part(1, T.ptr, 600);
+    for (const f of [0.05, 0.6, 1]) {
+      ex.eq_factor(f);
+      const size = ex.eq_combine(), got = new Float32Array(ex.memory.buffer, ex.eq_ptr(), size).slice();
+      P.view().set(params(f));
+      const n = ex.eq_design(A.ptr, P.ptr, adj.ptr, C ? C.ptr : 0, T.ptr, 600, 0);
+      check(`eq_factor ${f} (${taps}/${simple}/ctf${ctf})`, got, Float64Array.from(new Float32Array(ex.memory.buffer, ex.eq_ptr(), n)), -120);
+    }
+    if (C) free(C);
+  }
+  // A changed part must not leave another's or its own old spectrum in use.
+  const combined = () => { const n = ex.eq_combine(); return new Float32Array(ex.memory.buffer, ex.eq_ptr(), n).slice(); };
+  ex.eq_part(2, T.ptr, 500);
+  combined();
+  ex.eq_part(1, T.ptr, 550);
+  const edited = combined();
+  ex.eq_factor(1); ex.eq_part(1, T.ptr, 550); ex.eq_part(2, T.ptr, 500);
+  if (!sameBits(edited, combined())) throw Error("stale EQ part");
+  ex.engine_release_inputs();
+  for (const x of [A, T, P, adj]) free(x);
 }
 
 // ---------- Resample ----------
@@ -717,8 +746,8 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   else check("resample_poly 48k->44.1k", got, ref, -85);
 }
 
-// The fused pair must match JS scaling followed by two independent WASM
-// resamples bit for bit, including boundaries, signed zeros and all phases.
+// The fused pair against JS scaling followed by two independent WASM
+// resamples, including boundaries, signed zeros and all phases.
 for (const rate of [44100, 48000, 96000]) {
   const { up, down, halfLen, taps } = resampleDesignRef(44100, rate);
   const T = allocWrite(Float32Array, Float32Array.from(taps));
@@ -726,7 +755,7 @@ for (const rate of [44100, 48000, 96000]) {
     const gain = Math.pow(10, -3.7 / 20) / 1.4152687788009644;
     const frames = Math.round(n * up / down);
     const x = [0, 1].map(c => Float32Array.from({ length: n }, (_, i) =>
-      i % 23 === 0 ? -0 : Math.sin(i * 0.572 + c) / (1 + i * 0.1)));
+      i % 23 === 22 ? -0 : Math.sin(i * 0.572 + c + 1) / (1 + i * 0.1)));
     const [L, R] = x.map(ch => allocWrite(Float32Array, ch));
     const P = allocOut(Float32Array, 2 * frames), O = allocOut(Float32Array, frames);
     ex.engine_export_pair(L.ptr, R.ptr, n, gain, T.ptr, up, down, P.ptr, frames);
@@ -736,7 +765,8 @@ for (const rate of [44100, 48000, 96000]) {
       ex.resample_poly(A.ptr, n, T.ptr, taps.length, up, down, halfLen, O.ptr, frames);
       const ref = up === down ? scaled : O.read();
       const got = P.read().subarray(c * frames, (c + 1) * frames);
-      if (!got.every((v, i) => Object.is(v, ref[i]))) throw Error(`export pair mismatch ${rate}/${n}/${c}`);
+      if (up === down) { if (!sameBits(got, ref)) throw Error(`export pair mismatch ${n}/${c}`); }
+      else check(`export pair ${rate}/${n}/${c}`, got.slice(), Float64Array.from(ref), -120);
       free(A);
     }
     [L, R, P, O].forEach(free);
@@ -952,7 +982,8 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     const refLevel = rfftMagRef(ref, nfft).slice(b0, b1).reduce((a, b) => a + b, 0) / (b1 - b0);
     passed(Math.abs(level / refLevel - 1) < 1e-6, `engine_prepare level (${name})`);
 
-    ex.eq_finish(EQ.ptr, eq.length, 0, 0);
+    const setEq = (taps) => { ex.eq_part(0, EQ.ptr, taps); return ex.eq_combine(); };
+    setEq(eq.length);
     const plan = convolveFftPlanRef(Float64Array.from(eq), 8192);
     const inputs = dirs.flatMap(([ei, az]) => [input(ei, az, 0), input(ei, az, 1)]);
     const firLen = ex.engine_render_input(12, 6, 0, crop);
@@ -966,20 +997,36 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     });
     ex.engine_render(D.ptr, dirs.length, crop, LG.ptr, 5);
     check(`engine_render (${name})`, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), refOut.length).slice(), refOut, -100);
-    // Two directions use saved spectra, three force the streaming path.
-    // Include a filter edit within a plan, changed crop, changed directions,
-    // and the 65536 transform with different signal and filter FFT kernels.
+    // Two directions use saved spectra in blocks, three one long transform.
+    // Include a filter edit, changed crop and directions, and block counts
+    // from one up. The shared jobs must reproduce the first bit for bit.
     for (const [len, taps, offset] of [[crop, 700, 0], [crop, 600, 0], [crop-1, 600, 8],
-                                      [36000, 700, 0], [36000, 600, 0], [crop, 700, 0]]) {
-      ex.eq_finish(EQ.ptr, taps, 0, 0);
-      const read = count => {
-        const peak = ex.engine_render(D.ptr + offset, count, len, LG.ptr, 5);
+                                      [36000, 700, 0], [60000, 600, 0], [crop, 700, 0]]) {
+      setEq(taps);
+      const read = (count, lg = 5) => {
+        const peak = ex.engine_render(D.ptr + offset, count, len, LG.ptr, lg, 0);
         const ptr = ex.engine_out_ptr();
-        if (ex.engine_channel_peak(ptr, count * 2 * len) !== peak) throw Error("worker floor mismatch");
-        return new Uint32Array(ex.memory.buffer, ptr, 4 * len).slice();
+        if (new Float32Array(ex.memory.buffer, ptr, count * 2 * len).reduce((m, v) => Math.max(m, Math.abs(v)), 0) !== peak) throw Error("worker floor mismatch");
+        return new Float32Array(ex.memory.buffer, ptr, 4 * len).slice();
       };
-      const cached = read(2), streamed = read(3);
-      if (!cached.every((v,i) => v === streamed[i])) throw Error(`FFT reuse mismatch ${name}/${len}/${taps}`);
+      const cached = read(2);
+      check(`blocks ${name}/${len}/${taps}`, cached, Float64Array.from(read(3)), -120);
+      ex.engine_release_inputs();
+      if (!sameBits(cached, read(2))) throw Error(`input reuse mismatch ${name}/${len}/${taps}`);
+      const plain = read(2, 0), B = allocOut(Int32Array, 4), J = allocOut(Float32Array, len);
+      ex.engine_render_begin(D.ptr + offset, len, B.ptr);
+      const [n, lead, hop, count] = B.read();
+      for (let job = 0; job < 4 * count; job++) {
+        const from = (job % count) * hop, part = Math.min(hop, len - from), at = Math.floor(job / count) * len + from;
+        ex.convolve_spectra(ex.engine_inputs_ptr() + job * (4 * n + 8), ex.engine_eq_spectrum_ptr(), n, lead, J.ptr, part);
+        if (!sameBits(J.read().subarray(0, part), plain.subarray(at, at + part))) throw Error(`render job mismatch ${name}/${len}/${job}`);
+      }
+      const [ei, az] = dirs[offset / 8], E = allocWrite(Float32Array, eq.slice(0, taps));
+      ex.engine_render_input(ei, az, 0, len);
+      const X = allocWrite(Float32Array, new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), len).slice());
+      ex.render_channel(X.ptr, len, E.ptr, taps, J.ptr);
+      if (!sameBits(J.read(), plain.subarray(0, len))) throw Error(`worker channel mismatch ${name}/${len}/${taps}`);
+      [B, J, E, X].forEach(free);
     }
     // The scan must find the peak of rendering every direction.
     const brute = ex.engine_render(all.ptr, 1800, crop, LG.ptr, 5), scan = ex.engine_peak(all.ptr, 1800, crop, LG.ptr, 5, 0);

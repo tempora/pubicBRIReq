@@ -1361,13 +1361,15 @@ function releaseAshSharedSources() {
 }
 
 // `size` bytes of the main core's memory kept until `key` changes (compared by
-// element) or the caches are released; `fill(ptr)` writes the zeroed memory.
+// element) or the caches are released; `fill(ptr)` writes the zeroed memory
+// (`dirty`: whatever the last key left there, if the size is the same).
 const ashKept = {};
-function ashKeep(name, key, size, fill) {
+function ashKeep(name, key, size, fill, dirty) {
   const ex = ashMainCoreState.ex, held = ashKept[name];
   if (held && key.every((k, i) => k === held.key[i])) return held.ptr;
-  if (held) ex.free_bytes(held.ptr, held.size);
-  const ptr = ex.alloc_bytes(size);
+  const reuse = dirty && held && held.size === size;
+  if (held && !reuse) ex.free_bytes(held.ptr, held.size);
+  const ptr = reuse ? held.ptr : ex.alloc_bytes(size);
   ashKept[name] = { key, ptr, size };
   fill(ptr);
   return ptr;
@@ -1379,8 +1381,9 @@ function releaseAshKept() {
   }
 }
 
-// Hand out `count` jobs of a slot; runAshSharedJobs() completes them.
-function postAshSharedJobs(slot, names, args, count) {
+// Hand out `count` jobs of a slot, to at most `workers` of them;
+// runAshSharedJobs() completes them.
+function postAshSharedJobs(slot, names, args, count, workers) {
   const ex = ashMainCoreState.ex;
   const ctl = new Int32Array(ex.memory.buffer, ashShared.ctl, ASH_JOB_CTL_WORDS);
   names.forEach((k, i) => { ctl[slot + 4 + i] = args[k]; });
@@ -1391,7 +1394,7 @@ function postAshSharedJobs(slot, names, args, count) {
   Atomics.store(ctl, slot + 1, count);
   Atomics.store(ctl, slot, 0); // open for claims from here on
   Atomics.add(ctl, 0, 1);
-  Atomics.notify(ctl, 0);
+  Atomics.notify(ctl, 0, workers);
 }
 // The main thread works through the open slots too and then waits for the
 // workers without returning to the event loop: at most one job's length.
@@ -1476,6 +1479,24 @@ function postAshSharedGrid(sofa, opts, hp, mirrored) {
     return { flat: new Float32Array(ex.memory.buffer, dst, dirs * 2 * ASH_TOTAL_SAMPLES_HRIR), ctf: null };
   };
   return Object.assign(finish, { ptr: cells, bytes: cells ? dirs * 8 * stride : 0, jobBytes: perJob * 8 * stride });
+}
+
+// Output channels of an edit while the workers are still up: null, or a
+// function to call after runAshSharedJobs() that returns their peak.
+function postAshSharedRender(directions, crop, dst) {
+  if (!ashWorkerPool.recs?.length || !ashSharedControl() || !directions.every(([ei]) => ei >= 0)) return null;
+  const [n, lead, hop, blocks] = withAshMainHeap((ex, heap) => {
+    const ptr = heap.out(Int32Array, 4);
+    ex.engine_render_begin(heap.put(Int32Array.from(directions.flat())), crop, ptr);
+    return heap.read(Int32Array, ptr, 4);
+  });
+  const jobs = 4 * blocks;
+  if (jobs > 64) return null;
+  scheduleAshPoolTeardown();
+  const ex = ashMainCoreState.ex, peaks = ashJobBuffer(ex, ashShared.buffers, "renderPeaks", 4 * jobs);
+  postAshSharedJobs(ASH_JOB_SLOTS.render, ASH_RENDER_ARGS,
+    { inputs: ex.engine_inputs_ptr(), eq: ex.engine_eq_spectrum_ptr(), n, lead, hop, blocks, dst, crop, peaks }, jobs, jobs);
+  return () => new Float32Array(ex.memory.buffer, peaks, jobs).reduce((a, b) => Math.max(a, b));
 }
 
 // Workers hold one session's grid/room/EQ state, so concurrent sessions (a

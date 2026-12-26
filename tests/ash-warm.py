@@ -8,8 +8,9 @@ and peak for the same case, mode, hardware concurrency and repetition count.
 
 Each case starts with a golden-checked generation. Each subsequent series
 reports its first call separately, skips four calls including that first one,
-and times the next --reps calls in microseconds. Edits accumulate across
-series. The timer includes control reads and publication, excluding deferred
+and times the next --reps calls in microseconds. Every gain, target and factor
+edit uses a new value, "revisit" returns to one of the last two targets. Edits
+accumulate across series. The timer includes control reads and publication, excluding deferred
 analysis, persistence and playback rebuilds. Hashing and validation run
 outside the timer. See ash-warm.lean for the scheduling and reuse proofs.
 """
@@ -33,10 +34,14 @@ async ({reps, edit}) => {
   const times = [];
   let first;
   const set = (id, value) => document.getElementById(id).value = String(value);
+  const targets = Array.from(document.getElementById("ashRoomTargetSelect").options, o => o.value)
+    .filter(v => ASH_ROOM_TARGET_FIR_INDEX[v] !== undefined);
+  for (const t of targets) await fetchAshEqFir("room", t);
   for (let i = 0; i < reps + 4; ++i) {
-    if (edit === "gain") set("ashFlGainInput", i % 2 ? -2 : -1);
-    if (edit === "target") set("ashRoomTargetSelect", i % 2 ? "flat" : "harman");
-    if (edit === "factor") set("advCalibFactor", i % 2 ? 1 : 0.85);
+    if (edit === "gain") set("ashFlGainInput", -(i + 1) / 10);
+    if (edit === "target") set("ashRoomTargetSelect", targets[i % targets.length]);
+    if (edit === "revisit") set("ashRoomTargetSelect", targets[i % 2]);
+    if (edit === "factor") set("advCalibFactor", 1 - 0.7 * i / (reps + 4));
     const prev = state.brirRawChannels;
     const t = performance.now();
     await synthesizeAsh4chBrir();
@@ -57,8 +62,7 @@ async ({reps, edit}) => {
   state.brirRawChannels[0].fill(NaN);
   await synthesizeAsh4chBrir();
   if (await digest() !== sha256) throw Error("cached output aliased a published array");
-  ashPrepared.calibration = null;
-  ashMainCoreState.ex.engine_release_inputs?.();
+  releaseAshEdits();
   const prev = state.brirRawChannels;
   await synthesizeAsh4chBrir();
   if (prev === state.brirRawChannels || await digest() !== sha256 || peak !== state.brirMaxAmpEst)
@@ -80,14 +84,14 @@ async () => {
   };
   for (const [id, value] of [["ashSampleRateSelect","96000"], ["advMaxOutLen","12345"],
       ["ashRoomTargetSelect","bk1974"], ["ashRoomTargetSelect","tilt1db"],
-      ["ashFlElevSelect","15"], ["advGeneralFirLen","2048"], ["ashSampleRateSelect","44100"]]) {
+      ["ashFlElevSelect","15"], ["advGeneralFirLen","2048"], ["advCalibMethod","Min. Phase FIR - Simple"],
+      ["ashDirectGainSlider","4"], ["advCalibFactor","0.4"], ["ashSampleRateSelect","44100"]]) {
     const el = document.getElementById(id);
     el.value = value;
     if (el.value !== value) throw Error("missing test value " + id);
     const actual = await render();
     const repeated = await render();
-    ashPrepared.calibration = null;
-    ashMainCoreState.ex.engine_release_inputs?.();
+    releaseAshEdits();
     const fresh = await render();
     for (const result of [actual, repeated]) {
       if (result.some((ch,c) => ch.length !== fresh[c].length ||
@@ -145,7 +149,7 @@ def main():
                 if not cold["golden"] or not cold["golden"]["lenMatch"] or (
                         cfg["calibMethod"] != "Parametric EQ" and cold["golden"]["relDb"] > -80):
                     raise RuntimeError(cold)
-                for edit in ("repeat", "gain", "target", "factor"):
+                for edit in ("repeat", "gain", "target", "revisit", "factor"):
                     row = page.evaluate(RUN, dict(reps=args.reps, edit=edit))
                     print(key, edit, json.dumps(row))
                 if key == "G1_AS043":

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::dsp::*;
 use crate::fft::*;
+use crate::minphase::FactorBasis;
 use crate::session::{Session, DF_HALF};
 use crate::spectrum::min_phase_from_ln;
 
@@ -98,11 +99,29 @@ pub struct Chain {
     pub out: Vec<f32>,
     grid: Option<LogGrid>,
     smoothed: Option<SmoothedDf>,
+    basis: Option<FactorBasis>,
+    /// The EQ is the product of these: calibration, room target, driver ear,
+    /// headphone roll-off, loudness.
+    parts: [EqPart; 5],
+}
+
+#[derive(Default)]
+struct EqPart {
+    fir: Vec<f32>,
+    /// Its spectrum at length `n`; 0 = not transformed yet.
+    n: usize,
+    spec: Vec<Complex<f32>>,
 }
 
 impl Chain {
     pub fn release_curve(&mut self) {
         self.smoothed = None;
+        self.basis = None;
+        self.parts = Default::default();
+    }
+
+    pub fn set_part(&mut self, part: usize, fir: Vec<f32>) {
+        self.parts[part] = EqPart { fir, ..Default::default() };
     }
 }
 
@@ -135,25 +154,29 @@ impl Session {
         grid.smooth(&mut self.fft_cache, db, fraction);
     }
 
-    /// DF average (dB) -> inverse calibration curve (dB), js/ash-synthesis.js stage order.
-    pub fn eq_curve(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) -> Vec<f32> {
+    /// DF average (dB) -> smoothed curve (dB), js/ash-synthesis.js stage order.
+    fn smoothed_df(&mut self, avg_db: &[f64], p: &EqParams) -> Vec<f32> {
         // Factor, CTF and FIR settings all apply after both smoothing
         // passes. Compare the input bits, since the ABI reuses pointers.
         let settings = [p.low_hz, p.high_hz, p.fs, p.smooth_n].map(f64::to_bits);
         let bits = || avg_db.iter().map(|x| x.to_bits());
         let saved = self.chain.smoothed.as_ref().filter(|s| s.settings == settings && bits().eq(s.input.iter().copied()));
-        let mut db = if let Some(s) = saved {
-            s.curve.clone()
-        } else {
-            let mut sorted = avg_db.to_vec();
-            let median = *sorted.select_nth_unstable_by(DF_HALF / 2, f64::total_cmp).1;
-            let mut db: Vec<f32> = avg_db.iter().map(|v| v.clamp(median - 20.0, median + 40.0) as f32).collect();
-            level_ends(&mut db, p.low_hz, p.high_hz, p.fs);
-            self.smooth_db(&mut db, 12.0);
-            self.smooth_db(&mut db, p.smooth_n);
-            self.chain.smoothed = Some(SmoothedDf { settings, input: bits().collect(), curve: db.clone() });
-            db
-        };
+        if let Some(s) = saved {
+            return s.curve.clone();
+        }
+        let mut sorted = avg_db.to_vec();
+        let median = *sorted.select_nth_unstable_by(DF_HALF / 2, f64::total_cmp).1;
+        let mut db: Vec<f32> = avg_db.iter().map(|v| v.clamp(median - 20.0, median + 40.0) as f32).collect();
+        level_ends(&mut db, p.low_hz, p.high_hz, p.fs);
+        self.smooth_db(&mut db, 12.0);
+        self.smooth_db(&mut db, p.smooth_n);
+        self.chain.smoothed = Some(SmoothedDf { settings, input: bits().collect(), curve: db.clone() });
+        db
+    }
+
+    /// Inverse calibration curve (dB).
+    pub fn eq_curve(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) -> Vec<f32> {
+        let mut db = self.smoothed_df(avg_db, p);
         for (i, v) in db.iter_mut().enumerate() {
             let a = adj.get(i).map_or(0.0, |a| a * 0.8);
             let c = ctf.get(i).copied().unwrap_or(0.0);
@@ -167,22 +190,55 @@ impl Session {
         let ln: Vec<f64> = curve.iter().map(|&v| v as f64 * DB_TO_LN).collect();
         let mut fir = vec![0f32; p.fir_len];
         min_phase_from_ln(&mut self.fft64_cache, &ln, crate::session::DF_NF, p.fir_len, p.simple, &mut fir);
-        self.eq_finish(&fir, target);
+        self.chain.eq = fir;
+        if !target.is_empty() {
+            let len = p.fir_len + target.len() - 1;
+            let plan = ConvPlan::build(&mut self.fft_cache, target, conv_len(len));
+            let mut full = vec![0f32; plan.n];
+            self.fft_cache.convolve_real_c(&self.chain.eq, &plan, &mut full);
+            full.truncate(len);
+            self.chain.eq = full;
+        }
     }
 
-    /// `eq = base * target` (`target` empty = none).
-    pub fn eq_finish(&mut self, base: &[f32], target: &[f32]) {
-        if target.is_empty() {
-            self.chain.eq = base.to_vec();
+    pub fn eq_basis(&mut self, avg_db: &[f64], p: &EqParams, adj: &[f64], ctf: &[f64]) {
+        let db = self.smoothed_df(avg_db, p);
+        let a = db.iter().enumerate().map(|(i, &v)| -(v as f64 + adj.get(i).map_or(0.0, |a| a * 0.8)) * DB_TO_LN).collect();
+        let c = ctf.iter().map(|v| v * DB_TO_LN).collect();
+        self.chain.basis = Some(FactorBasis::new(&mut self.fft64_cache, a, c, p.fir_len, p.simple));
+    }
+
+    pub fn eq_factor(&mut self, factor: f64) {
+        let basis = self.chain.basis.as_ref().expect("eq_basis first");
+        let fir = basis.fir(&mut self.fft_cache, &mut self.fft64_cache, factor);
+        self.chain.set_part(0, fir);
+    }
+
+    /// Product of the parts. Only parts changed since the last call are
+    /// transformed again while the length keeps its transform size.
+    pub fn eq_combine(&mut self) {
+        let used = || self.chain.parts.iter().filter(|p| !p.fir.is_empty());
+        let len = 1 + used().map(|p| p.fir.len() - 1).sum::<usize>();
+        if used().count() == 1 {
+            self.chain.eq = used().next().unwrap().fir.clone();
             return;
         }
-        let len = base.len() + target.len() - 1;
-        let n = next_pow2(len).max(2);
-        let plan = ConvPlan::build(&mut self.fft_cache, target, n);
-        let mut full = vec![0f32; n];
-        self.fft_cache.convolve_real_c(base, &plan, &mut full);
-        full.truncate(len);
-        self.chain.eq = full;
+        let n = conv_len(len);
+        let mut prod: Vec<Complex<f32>> = Vec::new();
+        for part in self.chain.parts.iter_mut().filter(|p| !p.fir.is_empty()) {
+            if part.n != n {
+                part.spec.resize(n / 2 + 1, Complex::default());
+                self.fft_cache.rfft_c(&part.fir, n, &mut part.spec);
+                part.n = n;
+            }
+            if prod.is_empty() {
+                prod = part.spec.clone();
+            } else {
+                mul_complex_inplace(&mut prod, &part.spec);
+            }
+        }
+        self.chain.eq.resize(n, 0.0);
+        self.fft_cache.irfft_c(&mut prod, n, &mut self.chain.eq);
+        self.chain.eq.truncate(len);
     }
-
 }

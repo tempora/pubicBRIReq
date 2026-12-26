@@ -3,8 +3,9 @@
 
   Model of engine_render for a fixed prepared engine and FFT length.
   A sample or bin may be a bit pattern. Kernels are deterministic functions,
-  with no assumption that floating-point addition is associative. The
-  implementation must use the SAME realfft plan and operation order on hits.
+  with no assumption that floating-point addition is associative. Theorems
+  marked (exact) hold for exact arithmetic only: tests/ash-core.mjs measures
+  their rounding. Nothing here is a lower bound on the time of an edit.
 -/
 import Std
 
@@ -25,13 +26,33 @@ theorem lastWraps {crop taps n : Nat} (hc : 0 < crop) (ht : 0 < taps)
   have := Nat.mod_lt (crop - 1 + (taps - 1)) hn
   omega
 
+-- Overlap-save. Output `lead + t` of a transform of length n receives a
+-- product of input i and tap j <= lead exactly when they belong together:
+-- wrapped products only reach the first `lead` outputs, which are dropped.
+theorem blockSample {n lead t i j : Nat} (hi : i < n) (hj : j ≤ lead)
+    (ht : lead + t < n) : (i + j) % n = lead + t ↔ i + j = lead + t := by
+  by_cases h : i + j < n
+  · rw [Nat.mod_eq_of_lt h]
+  · have : (i + j) % n = i + j - n := by
+      rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
+    omega
+
+-- Every output sample lies in one block below the block count.
+theorem blockCover {crop hop o : Nat} (hh : 0 < hop) (ho : o < crop) :
+    o / hop < (crop + hop - 1) / hop ∧ o % hop < hop ∧ o / hop * hop + o % hop = o := by
+  refine ⟨?_, Nat.mod_lt _ hh, Nat.div_add_mod' o hop⟩
+  have : o / hop + 1 = (o + hop) / hop := (Nat.add_div_right o hh).symm
+  have : (o + hop) / hop ≤ (crop + hop - 1) / hop := Nat.div_le_div_right (by omega)
+  omega
+
 abbrev Lane := Fin 4
 
--- Independent output slots. Any permutation of lane jobs is equivalent.
-def write {α : Type} (job buf : Lane → α) (i : Lane) : Lane → α :=
+-- Independent output slots (channels or blocks). Any permutation of the
+-- jobs, so any assignment to the page and the workers, is equivalent.
+def write {ι α : Type} [DecidableEq ι] (job buf : ι → α) (i : ι) : ι → α :=
   fun k => if k = i then job i else buf k
 
-theorem schedule {α : Type} (job buf : Lane → α) (xs ys : List Lane)
+theorem schedule {ι α : Type} [DecidableEq ι] (job buf : ι → α) (xs ys : List ι)
     (perm : xs.Perm ys) :
     xs.foldl (write job) buf = ys.foldl (write job) buf := by
   induction perm generalizing buf with
@@ -56,11 +77,57 @@ theorem reuseFFT {Input Spectrum Filter Output : Type}
   funext c
   rw [valid c]
 
--- One filter RFFT and four inverse transforms per edit. Four input
--- RFFTs once instead of once per edit, for four non-silent channels.
-theorem transformCount (editsAfterFirst : Nat) :
-    4 + 5 * (editsAfterFirst + 1) + 4 * editsAfterFirst =
-      9 * (editsAfterFirst + 1) := by omega
+-- Real transforms of an edit, `blocks` per channel: the changed EQ part and
+-- the product's inverse, the EQ at the block length, the output blocks. A new
+-- input would add another 4 * blocks.
+theorem transformCount (blocks : Nat) :
+    (1 + 1 + 1 + 4 * blocks) + 4 * blocks = 3 + 8 * blocks := by omega
+
+-- EQ parts: calibration, room target, driver ear, roll-off, loudness. After
+-- replacing part i, the cached spectra of the others are still valid, so a
+-- target edit and a factor edit each transform one part.
+theorem editPart {ι Fir Spectrum : Type} [DecidableEq ι] (forward : Fir → Spectrum)
+    (part : ι → Fir) (cached : ι → Spectrum) (valid : ∀ i, cached i = forward (part i))
+    (i : ι) (fir : Fir) :
+    (fun k => if k = i then forward fir else cached k) =
+      fun k => forward (if k = i then fir else part k) := by
+  funext k
+  by_cases h : k = i <;> simp [h, valid]
+
+-- (exact) Calibration factor. `fold` maps a log magnitude to the log spectrum
+-- of its minimum-phase filter: inverse transform, causal window, transform.
+-- All three are linear, so folding `a` and `c` once serves every factor.
+theorem factorEdit {K V : Type} (add : V → V → V) (scale : K → V → V) (fold : V → V)
+    (additive : ∀ x y, fold (add x y) = add (fold x) (fold y))
+    (homogeneous : ∀ k x, fold (scale k x) = scale k (fold x)) (k : K) (a c : V) :
+    fold (add (scale k a) c) = add (scale k (fold a)) (fold c) := by
+  rw [additive, homogeneous]
+
+-- (exact) The level floor of the design is not linear. It has no effect for a
+-- factor p/q in 0..1 if it has none for 0 and 1.
+theorem floorCertificate {a c low p q : Int} (hp : 0 ≤ p) (hq : p ≤ q)
+    (zero : low ≤ c) (one : low ≤ a + c) : q * low ≤ p * a + q * c := by
+  have h₁ := Int.mul_le_mul_of_nonneg_left one hp
+  have h₀ := Int.mul_le_mul_of_nonneg_left zero (show 0 ≤ q - p by omega)
+  rw [Int.mul_add] at h₁
+  rw [Int.sub_mul, Int.sub_mul] at h₀
+  omega
+
+-- Phases of the partial inverse: bin R*q + r of a length R*M transform turns
+-- output n by those of a length M transform at (n, q) and a twiddle at n*r.
+theorem partialInverse (R M n q r : Nat) :
+    (n * (R * q + r)) % (R * M) = (R * ((n * q) % M) + n * r) % (R * M) := by
+  rw [← Nat.mul_mod_mul_left, Nat.mod_add_mod, Nat.mul_add, Nat.mul_left_comm]
+
+-- Speaker gain. The peak and the unscaled channels do not depend on it, so
+-- only the edited speaker's pair is exported again.
+theorem gainEdit {Speaker Gain Channels Pair : Type} [DecidableEq Speaker]
+    (exportPair : Channels → Gain → Pair) (channels : Speaker → Channels)
+    (gain : Speaker → Gain) (s : Speaker) (g : Gain) :
+    (fun k => exportPair (channels k) (if k = s then g else gain k)) =
+      fun k => if k = s then exportPair (channels s) g else exportPair (channels k) (gain k) := by
+  funext k
+  by_cases h : k = s <;> simp [h]
 
 -- A zero-seeded engine_peak can run concurrently with four convolutions.
 -- Model nonnegative comparison values by their order ranks. The guards
