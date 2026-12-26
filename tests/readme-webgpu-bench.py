@@ -2,9 +2,11 @@
 """README WebGPU benchmark: BRIR generation time of several revisions.
 
 Medians of --reps generations for a new listener and room, a direct gain change
-and a room target change, in five configurations. Every change is to a value not
-used before, a person's pause apart, so revisions that render ahead have done
-so; "miss" is a direct gain change that found nothing rendered ahead. Needs
+and a room target change, in five configurations. Times run from asking for the
+BRIR to having it. "new" really picks another listener and room, as the menus do,
+and asks --pause ms after they are loaded; "rush" is the same with everything
+computed after asking. Gains and targets are never used twice, so revisions that
+render ahead have done so; "miss" is a direct gain that found nothing ready. Needs
 Chrome with hardware WebGPU, Playwright and the ASH data (network, or a local
 copy with --upstream). One browser at a time: do not run anything else.
 
@@ -30,16 +32,29 @@ RUN = r"""async ({kind, reps, pause}) => {
   const targets = Object.keys(ASH_ROOM_TARGET_FIR_INDEX).filter((v) => [...document.getElementById("ashRoomTargetSelect").options].some((o) => o.value === v));
   for (const t of targets) await fetchAshEqFir("room", t);
   const find = ahead()?.find, times = [];
-  if (kind !== "new") { await synthesizeAsh4chBrir(); await settle(); }
+  const pick = (id, v) => { set(id, v); document.getElementById(id).dispatchEvent(new Event("change", { bubbles: true })); };
+  // The menus' change handlers load the datasets.
+  const load = async (dataset, space) => {
+    pick("ashDatasetSelect", dataset);
+    pick("ashListenerSelect", "0");
+    pick("ashSpaceSelect", space);
+    const listener = ashState.datasets.dummy.find((d) => d.id === dataset).listeners[0].id;
+    while (ashState.loadedRoomIr?.id !== space || !String(ashState.loadedListenerSofa?.loadedListenerKey || "").startsWith(listener + "|")) await sleep(2);
+  };
+  const space = document.getElementById("ashSpaceSelect").value, crossover = document.getElementById("ashLfXoverSlider").value;
+  document.getElementById("ashLfAutoCheck").checked = false;
+  const synthesize = typeof runAshSynthesis === "function" ? runAshSynthesis : null;
+  if (kind === "gain" || kind === "eq" || kind === "miss") { await synthesizeAsh4chBrir(); await settle(); }
+  if (kind === "rush" && synthesize) runAshSynthesis = async (opts, t) => (opts?.early ? undefined : synthesize(opts, t));
   if (kind === "miss" && find) ahead().find = () => null;
   for (let i = -3; i < reps; i++) {
     const n = i + 3;
-    if (kind === "new") {
-      ashPrepared = null;
-      // Names differ between revisions.
-      if (typeof ashGridCache !== "undefined") ashGridCache = null;
-      if (typeof ashRoomCache !== "undefined") ashRoomCache = null;
-      if (typeof ashEngineHolds !== "undefined") ashEngineHolds.room = null;
+    if (kind === "new" || kind === "rush") {
+      await load("MMHR", "AS-001");
+      await synthesizeAsh4chBrir();
+      await load("SADIE", space);
+      set("ashLfXoverSlider", crossover);
+      await sleep(pause);
     }
     // Steps of 3.7 dB around the range, never the same value twice.
     else if (kind === "eq") set("ashRoomTargetSelect", targets[n % targets.length]);
@@ -48,9 +63,10 @@ RUN = r"""async ({kind, reps, pause}) => {
     await synthesizeAsh4chBrir();
     if (i >= 0) times.push(performance.now() - t);
     if (state.brirRawChannels === before) throw Error("generation failed");
-    await sleep(kind === "new" ? 40 : pause);
+    await sleep(pause);
   }
   if (find) ahead().find = find;
+  if (synthesize) runAshSynthesis = synthesize;
   return times;
 }"""
 
@@ -121,7 +137,7 @@ def main():
     ap.add_argument("--revs", required=True)
     ap.add_argument("--configs", default=",".join(CONFIGS))
     ap.add_argument("--reps", type=int, default=20)
-    ap.add_argument("--pause", type=int, default=200)
+    ap.add_argument("--pause", type=int, default=300)
     ap.add_argument("--stages", action="store_true", help="only the stages of a new listener and room")
     ap.add_argument("--upstream", type=Path)
     ap.add_argument("--out", type=Path)
@@ -160,7 +176,7 @@ def main():
                     print(rev, name, out[rev][name], flush=True)
                     page.close()
                     continue
-                for kind in ("new", "gain", "eq", "miss"):
+                for kind in ("new", "rush", "gain", "eq", "miss"):
                     times = page.evaluate(RUN, dict(kind=kind, reps=args.reps, pause=args.pause))
                     out.setdefault(rev, {}).setdefault(kind, {})[name] = round(statistics.median(times), 2)
                 print(rev, name, {k: v[name] for k, v in out[rev].items()}, flush=True)

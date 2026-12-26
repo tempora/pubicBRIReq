@@ -223,15 +223,15 @@ def render_webgpu():
 
     v = data["versions"]
     versions = [("Before the engine rework", "#d97706"), ("24 December", "#0e9fbc"), ("Now", "#a78bfa")]
-    miss = v["missMs"]
-    fig = webgpu_figure((15, 5.4), "BRIR generation on WebGPU",
-                        f"Median of {v['runs']} generations per bar, edits {v['pauseMs']} ms apart, workers warm, datasets loaded. Now, edits pick up a result the GPU rendered ahead; "
-                        f"one that comes before\nit is ready takes {min(miss.values()):.0f} to {max(miss.values()):.0f} ms for the direct gain. From 24 December on, the graphs follow after the BRIR. {machine}",
+    miss, rush = v["missMs"], v["rushMs"]
+    fig = webgpu_figure((15, 5.4), "Waiting for a BRIR after pressing Generate, on WebGPU",
+                        f"Median of {v['runs']} per bar, pressed {v['pauseMs']} ms after the room has loaded, or right after a gain or target edit. Now, the page generates as soon as a setting changes and renders\n"
+                        f"likely edits ahead, so the press finds the result. Without that head start, a new room takes {min(rush.values()):.0f} to {max(rush.values()):.0f} ms and a direct gain {min(miss.values()):.0f} to {max(miss.values()):.0f} ms. {machine}",
                         versions, 0.05, 0.23, 0.8)
     configs = [("low", "AS-043\nLow"), ("medium", "AS-043\nMedium"), ("high", "AS-043\nHigh"), ("long", "AS-003\nlong room"), ("5sector", "AS-015\n5-sector")]
     axes = fig.subplots(1, 3, sharey=True)
     fig.subplots_adjust(wspace=0.06)
-    for ax, (kind, name) in zip(axes, [("new", "New listener and room"), ("gain", "Direct gain changed"), ("eq", "Room target changed")]):
+    for ax, (kind, name) in zip(axes, [("new", "New listener and room picked"), ("gain", "Direct gain changed"), ("eq", "Room target changed")]):
         style_axes(ax)
         ax.spines["left"].set_visible(False)
         for i, (key, _) in enumerate(configs):
@@ -244,7 +244,7 @@ def render_webgpu():
         ax.set_title(name, loc="left", fontsize=12, color=TEXT, pad=10)
         ax.set_ylim(0, max(max(c) for k in v["cases"].values() for c in k.values()) + 16)
         ax.set_yticks(range(0, 101, 20))
-    axes[0].set_ylabel("Generation time (ms, lower is better)", fontsize=10.5)
+    axes[0].set_ylabel("From pressing Generate to the BRIR (ms)", fontsize=10.5)
     fig.savefig(os.path.join(media, "perf-webgpu-before-after.png"))
     plt.close(fig)
 
