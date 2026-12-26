@@ -17,6 +17,7 @@ pub struct SubAlign {
     /// Raw sub, `[2][nfft]`, and the filters it was prepared with.
     sub: Vec<f32>,
     filters: Vec<f64>,
+    align_len: usize,
     fade: Vec<f64>,
     nfft: usize,
     fc: f64,
@@ -47,6 +48,7 @@ impl SubAlign {
         SubAlign {
             sub: sub.to_vec(),
             filters: Vec::new(),
+            align_len: lp_sos.len(),
             fade: Vec::new(),
             nfft,
             fc,
@@ -172,6 +174,40 @@ impl SubAlign {
         }
     }
 
+    /// Shift and polarity for `room` plus a gain times `cell`, as a function of
+    /// that gain: the alignment band is linear in the sample.
+    pub fn for_gains<'a>(&'a self, room: &[f32], cell: &[f32], scratch: &mut Vec<f32>) -> impl Fn(f64) -> (i64, f32) + 'a {
+        let lp_sos = &self.filters[..self.align_len];
+        let ring = decay_len(lp_sos, DECAY).min(20000);
+        let len = (self.span() + ring).min(self.nfft);
+        let mut band = |x: &[f32]| {
+            let mut lp = vec![0.0f32; len];
+            let n = x.len().min(len);
+            lp[..n].copy_from_slice(&x[..n]);
+            sos_filtfilt_padded(&mut lp, lp_sos, ring, scratch);
+            lp.truncate(self.span());
+            lp
+        };
+        let (room, cell) = (band(room), band(cell));
+        move |gain| self.search(&room.iter().zip(&cell).map(|(r, c)| (*r as f64 + gain * *c as f64) as f32).collect::<Vec<_>>())
+    }
+
+    /// The output for a shift and polarity.
+    pub fn at(&self, (shift, pol): (i64, f32), scratch: &mut Vec<f32>) -> Vec<f32> {
+        let mut out = vec![0.0f32; 2 * self.nfft];
+        self.fill(shift, pol, &mut out, scratch);
+        out
+    }
+
+    fn fill(&self, shift: i64, pol: f32, out: &mut [f32], scratch: &mut Vec<f32>) {
+        self.place(shift, pol, out);
+        let (l, r) = out.split_at_mut(self.nfft);
+        sos_filter_pair_inplace(l, r, &self.filters[self.align_len..], self.fb, scratch);
+        for ch in [l, r] {
+            ch.iter_mut().zip(&self.fade).for_each(|(s, f)| *s = (*s as f64 * f) as f32);
+        }
+    }
+
     fn place(&self, shift: i64, pol: f32, out: &mut [f32]) {
         let nfft = self.nfft;
         for c in 0..2 {
@@ -238,12 +274,7 @@ impl Session {
         let (shift, pol) = c.search(&lp);
         if c.placed != Some((shift, pol)) {
             let mut out = std::mem::take(&mut c.out);
-            c.place(shift, pol, &mut out);
-            let (l, r) = out.split_at_mut(nfft);
-            sos_filter_pair_inplace(l, r, lf.lp, lf.fb, &mut self.sos_scratch);
-            for ch in [l, r] {
-                ch.iter_mut().zip(fade).for_each(|(s, f)| *s = (*s as f64 * f) as f32);
-            }
+            c.fill(shift, pol, &mut out, &mut self.sos_scratch);
             c.out = out;
             c.placed = Some((shift, pol));
             c.revision += 1;

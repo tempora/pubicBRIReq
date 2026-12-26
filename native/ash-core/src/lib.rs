@@ -550,22 +550,36 @@ pub extern "C" fn render_channel(input_ptr: usize, len: i32, eq_ptr: usize, eq_l
     unsafe { sess().render_channel(sl_f32_c(input_ptr, n), sl_f32_c(eq_ptr, n32(eq_len)), sl_f32(out_ptr, n)) }
 }
 
-/// Time-domain inputs of two directions, `[dir][ear][crop]`.
+/// See `Engine::parts` for two directions: `[cell, room, sub at each of `places`][dir][ear][crop]`.
 #[no_mangle]
-pub extern "C" fn engine_channels(dirs_ptr: usize, crop: i32, out_ptr: usize) {
-    let (e, dirs, crop) = (&mut sess().engine, unsafe { sl_i32_c(dirs_ptr, 4) }, n32(crop));
-    for (i, out) in unsafe { sl_f32(out_ptr, 4 * crop) }.chunks_exact_mut(crop).enumerate() {
-        let elev = n32(dirs[i & !1]);
-        e.filter_cells(1 << elev);
-        out.copy_from_slice(&e.channel(elev, dirs[i | 1] as usize, i % 2, crop));
-    }
+pub extern "C" fn engine_parts(dirs_ptr: usize, crop: i32, places: i32, out_ptr: usize) {
+    let crop = n32(crop);
+    unsafe { sess().engine.parts(sl_i32_c(dirs_ptr, 4), crop, sl_f32(out_ptr, 4 * (2 + n32(places)) * crop)) }
 }
 
-/// See `Engine::early_inputs`: `[n][2][512]` samples and `[n][2][4]` bounds.
+/// See `Engine::early_parts`: `[n + 72 + places][2][512]` samples and
+/// `[..][2][4]` bounds.
 #[no_mangle]
-pub extern "C" fn engine_early_inputs(dirs_ptr: usize, n: i32, crop: i32, taps: i32, out_ptr: usize, bounds_ptr: usize) {
-    let n = n32(n);
-    unsafe { sess().engine.early_inputs(sl_i32_c(dirs_ptr, 2 * n), n32(crop), n32(taps), sl_f32(out_ptr, n * 1024), sl_f32(bounds_ptr, n * 8)) }
+pub extern "C" fn engine_early_parts(dirs_ptr: usize, n: i32, crop: i32, taps: i32, places: i32, out_ptr: usize, bounds_ptr: usize) {
+    let (n, all) = (n32(n), n32(n) + AZIMS + n32(places));
+    unsafe { sess().engine.early_parts(sl_i32_c(dirs_ptr, 2 * n), n32(crop), n32(taps), sl_f32(out_ptr, all * 1024), sl_f32(bounds_ptr, all * 8)) }
+}
+
+/// See `Session::engine_gains`, `[n][4]`.
+#[no_mangle]
+pub extern "C" fn engine_gains(gains_ptr: usize, n: i32, crop_db: f64, out_ptr: usize) {
+    unsafe { sess().engine_gains(sl_f64_c(gains_ptr, n32(n)), crop_db, sl_f64(out_ptr, 4 * n32(n))) }
+}
+
+/// See `Session::sub_places`.
+#[no_mangle]
+pub extern "C" fn engine_sub_places(ptr: usize, n: i32) {
+    sess().sub_places(unsafe { sl_f64_c(ptr, 2 * n32(n)) });
+}
+
+#[no_mangle]
+pub extern "C" fn engine_place_ptr(p: i32) -> usize {
+    sess().engine.place_ptr(n32(p))
 }
 
 /// Stage the inputs of two directions for an EQ of `taps`, to be transformed by

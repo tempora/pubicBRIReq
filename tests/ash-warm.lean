@@ -386,4 +386,55 @@ theorem askedAfter {edit asked trip work done : Nat} (after : edit ≤ asked)
 theorem askedBefore {edit asked trip work : Nat} (before : asked + trip + work ≤ edit) :
     max edit (asked + trip + work) = edit := by omega
 
+/-
+  Direct gain ahead. For a gain with level L the input is
+  (gain / L) * cell + (1 / L) * room + sub. The three parts do not change.
+-/
+
+-- (exact) One transform of each part serves every gain, for any linear
+-- transform (the calibration's, the render's and the peak search's).
+theorem gainMix {K V W : Type} (add : V → V → V) (scale : K → V → V)
+    (add' : W → W → W) (scale' : K → W → W) (transform : V → W)
+    (additive : ∀ x y, transform (add x y) = add' (transform x) (transform y))
+    (homogeneous : ∀ k x, transform (scale k x) = scale' k (transform x))
+    (a b : K) (cell room sub : V) :
+    transform (add (add (scale a cell) (scale b room)) sub) =
+      add' (add' (scale' a (transform cell)) (scale' b (transform room))) (transform sub) := by
+  rw [additive, additive, homogeneous, homogeneous]
+
+-- Work for g gains when a transform costs t and mixing plus level m per gain.
+theorem sharedWork (g t m : Nat) : t + g * m + (g - 1) * t = g * (t + m) ∨ g = 0 := by
+  cases g with
+  | zero => exact Or.inr rfl
+  | succ g => left; simp only [Nat.add_sub_cancel, Nat.succ_mul, Nat.mul_add]; omega
+
+-- The bound on late samples of a mix from the bounds of its parts.
+theorem mixBound {a b x y z X Y Z : Int} (ha : 0 ≤ a) (hb : 0 ≤ b)
+    (hx : -X ≤ x ∧ x ≤ X) (hy : -Y ≤ y ∧ y ≤ Y) (hz : -Z ≤ z ∧ z ≤ Z) :
+    -(a * X + b * Y + Z) ≤ a * x + b * y + z ∧ a * x + b * y + z ≤ a * X + b * Y + Z := by
+  have h₁ := Int.mul_le_mul_of_nonneg_left hx.1 ha
+  have h₂ := Int.mul_le_mul_of_nonneg_left hx.2 ha
+  have h₃ := Int.mul_le_mul_of_nonneg_left hy.1 hb
+  have h₄ := Int.mul_le_mul_of_nonneg_left hy.2 hb
+  rw [Int.mul_neg] at h₁ h₃
+  omega
+
+-- Taps against input that never exceeds `top`: at most top times their L1, so an
+-- EQ that is one spike and a small rest is bounded far below its energy times
+-- the input's. `rest` bounds the remaining taps (Cauchy-Schwarz).
+theorem splitBound (pairs : List (Int × Int)) (top rest tail : Int)
+    (small : ∀ p ∈ pairs, (p.1.natAbs : Int) ≤ top) (hr : (tail.natAbs : Int) ≤ rest) :
+    (((pairs.map fun p => p.1 * p.2).sum + tail).natAbs : Int) ≤
+      top * (pairs.map fun p => (p.2.natAbs : Int)).sum + rest := by
+  induction pairs with
+  | nil => simp; omega
+  | cons p l ih =>
+    have here := small p (List.mem_cons_self ..)
+    have less := ih fun q hq => small q (List.mem_cons_of_mem _ hq)
+    have one : ((p.1 * p.2).natAbs : Int) ≤ top * (p.2.natAbs : Int) := by
+      rw [Int.natAbs_mul, Int.natCast_mul]
+      exact Int.mul_le_mul_of_nonneg_right here (Int.natCast_nonneg _)
+    simp only [List.map_cons, List.sum_cons, Int.mul_add]
+    omega
+
 end AshWarm

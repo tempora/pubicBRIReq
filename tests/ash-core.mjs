@@ -982,6 +982,28 @@ const passed = (ok, name) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}`); i
     const refLevel = rfftMagRef(ref, nfft).slice(b0, b1).reduce((a, b) => a + b, 0) / (b1 - b0);
     passed(Math.abs(level / refLevel - 1) < 1e-6, `engine_prepare level (${name})`);
 
+    // The parts that direct gains are mixed from, and their weights, must give
+    // what engine_prepare made of this gain.
+    {
+      const gain = allocWrite(Float64Array, Float64Array.of(-1.5)), row = allocOut(Float64Array, 4), at = allocOut(Float64Array, 2);
+      ex.engine_sub_places(at.ptr, 0);
+      ex.engine_gains(gain.ptr, 1, -90, row.ptr);
+      const [, shift, pol, unknown] = row.read();
+      new Float64Array(ex.memory.buffer, at.ptr, 2).set([shift, pol]);
+      ex.engine_sub_places(at.ptr, 1);
+      ex.engine_gains(gain.ptr, 1, -90, row.ptr);
+      const [lvl, , , cropAt] = row.read();
+      passed(unknown === -1 && Math.abs(lvl / level - 1) < 1e-12 && cropAt === expectedCrop, `engine_gains (${name}): crop ${cropAt} vs ${expectedCrop}`);
+      const parts = allocOut(Float32Array, 12 * crop);
+      ex.engine_parts(D.ptr, crop, 1, parts.ptr);
+      const p = parts.read().slice(), [ei, az] = dirs[0];
+      ex.engine_render_input(ei, az, 1, crop);
+      const whole = Float64Array.from(new Float32Array(ex.memory.buffer, ex.engine_out_ptr(), crop));
+      const mix = whole.map((_, i) => (p[crop + i] * -1.5) / level + (p[5 * crop + i] * 0.5) / level + p[9 * crop + i]);
+      check(`engine_parts (${name})`, Float32Array.from(mix), whole, -120);
+      [gain, row, at, parts].forEach(free);
+    }
+
     const setEq = (taps) => { ex.eq_part(0, EQ.ptr, taps); return ex.eq_combine(); };
     setEq(eq.length);
     const plan = convolveFftPlanRef(Float64Array.from(eq), 8192);

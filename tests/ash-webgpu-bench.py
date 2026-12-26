@@ -136,8 +136,10 @@ AHEAD = """async () => {
   };
   let hits = 0, off = false;
   ahead.find = (...args) => { const hit = off ? null : find(...args); if (hit) hits++; return hit; };
-  const run = async () => {
-    ashPrepared.renders.length = 0;
+  // On demand: everything from the direct gain on again.
+  const run = async (whole) => {
+    if (whole) ashPrepared.key = "";
+    else ashPrepared.renders.length = 0;
     const t = performance.now();
     await synthesizeAsh4chBrir();
     return [Math.round((performance.now() - t) * 1000), state.brirRawChannels, state.brirMaxAmpEst];
@@ -152,19 +154,21 @@ AHEAD = """async () => {
       await synthesizeAsh4chBrir();
       await wait();
       await wait();
-      for (const [id, v] of [["ashRoomTargetSelect", "toole"], ["advCalibFactor", "0.35"], ["ashDriverEarSelect", "ffku"], ["ashLoudnessSelect", "iso80"]]) {
+      for (const [id, v] of [["ashRoomTargetSelect", "toole"], ["advCalibFactor", "0.35"], ["ashDriverEarSelect", "ffku"], ["ashLoudnessSelect", "iso80"],
+          ["ashDirectGainSlider", "-6.5"], ["ashDirectGainSlider", "7.2"]]) {
         hits = 0;
         set(id, v);
         const [us, a, peak] = await run();
         if (hits !== 1) throw Error("not rendered ahead: " + id + " at " + rate);
         off = true;
-        const [slow, b, ref] = await run();
+        const [slow, b, ref] = await run(id === "ashDirectGainSlider");
         off = false;
         let e = 0, s = 0;
         b.forEach((ch, c) => ch.forEach((y, i) => { e += (a[c][i] - y) ** 2; s += y * y; }));
         rows.push([id + "=" + v + "@" + rate, 10 * Math.log10(e / s), Math.abs(peak / ref - 1), us, slow]);
         await wait();
       }
+      set("ashDirectGainSlider", "3");
       set("ashRoomTargetSelect", "flat");
       set("advCalibFactor", "1");
       set("ashDriverEarSelect", "none");

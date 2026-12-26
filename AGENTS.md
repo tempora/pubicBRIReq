@@ -59,6 +59,7 @@ respectfully if a request rests on a wrong premise.
 | Advanced-settings controls (`adv*` IDs read in `ash-synthesis.js`) | markup in `index.html`, in the Advanced drawer |
 | Tabs (`analyze`/`live`/`mushra`), drawers (`data-drawer` buttons in `#rail` open `data-drawer-panel` content in the side or bottom dock, one per dock, remembered per tab), Display/Summing/Effects popovers (portaled to `<body>`, fixed positioning in `wireDropdown`) | `js/ui-tabs.js` |
 | Room drawer: home view, pickers, room list, speaker map (views of the `ash*` selects) | `js/room-drawer.js` |
+| Rendering ahead on the GPU: every setting one EQ or direct gain change away (`js/ash-synthesis.js` `scheduleAshAhead` lists them and looks them up; proofs in `tests/ash-warm.lean`) | `js/ash-webgpu-ahead.js` |
 | Theme logic | `js/theme.js` **and** the inline resolver in `index.html` `<head>` — keep both in sync |
 | MUSHRA generation/LUFS | `js/mushra-loudness-and-generation.js` |
 | MUSHRA deck/reveal | `js/mushra-audition.js` |

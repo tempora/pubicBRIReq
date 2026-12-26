@@ -106,6 +106,8 @@ pub struct Engine {
     /// Per base channel: energy per 256-sample block.
     base_blocks: Vec<Vec<f64>>,
     sub: Option<SubAlign>,
+    /// The sub at the placements that direct gains lead to (`sub_places`).
+    places: Vec<((i64, f32), Vec<f32>)>,
     has_sub: bool,
     pub model: Option<HpModel>,
     /// `[elev][azim][ear][256 + nb]`, high-passed; `scale` is still to be applied.
@@ -134,37 +136,78 @@ impl Engine {
         self.eq_plan = None;
     }
 
-    /// The first `EARLY` input samples of both ears of `dirs`, `[dir][ear][EARLY]`,
-    /// and what bounds their later output for an EQ of `taps`: L2 of the cell's
-    /// samples and of its tail, and the largest L2 of the base over a short and
-    /// over an EQ's length (js/ash-webgpu-ahead.js).
-    pub fn early_inputs(&mut self, dirs: &[i32], crop: usize, taps: usize, out: &mut [f32], bounds: &mut [f32]) {
+    /// What a direction's input is mixed from, unscaled: cells of `dirs`
+    /// `[dir][ear][len]`, room of its azimuth and sub at each placement
+    /// (js/ash-webgpu-ahead.js).
+    pub fn parts(&mut self, dirs: &[i32], len: usize, out: &mut [f32]) {
         self.filter_cells(elev_mask(dirs));
-        let (gain, span) = (self.scale.abs() as f32, taps.div_ceil(BLOCK) + 1);
-        let long: Vec<f32> = self
-            .base_blocks
-            .iter()
-            .map(|b| {
-                let mut run = 0.0;
-                let sums = (0..b.len()).map(|i| {
-                    run += b[i] - if i >= span { b[i - span] } else { 0.0 };
-                    run
-                });
-                sums.fold(0.0, f64::max).sqrt() as f32
-            })
-            .collect();
-        let len = EARLY.min(crop);
-        for (i, (out, bound)) in out.chunks_exact_mut(EARLY).zip(bounds.chunks_exact_mut(4)).enumerate() {
-            let (az, ear) = (dirs[i / 2 * 2 + 1] as usize, i % 2);
-            let c = (dirs[i / 2 * 2] as usize * AZIMS + az) * 2 + ear;
-            let base = self.base_channel(az, ear);
-            out.fill(0.0);
-            if let Some(ch) = base {
-                out[..len].copy_from_slice(&self.base[ch * self.nfft..][..len]);
+        let (cells, rest) = out.split_at_mut(dirs.len() * len);
+        let (room, subs) = rest.split_at_mut(dirs.len() * len);
+        for i in 0..dirs.len() {
+            let (elev, az, ear, at) = (dirs[i & !1] as usize, dirs[i | 1] as usize, i % 2, i * len..(i + 1) * len);
+            self.cell_part((elev * AZIMS + az) * 2 + ear, &mut cells[at.clone()]);
+            self.base_part(self.group.get(az).copied().unwrap_or(0) as usize * 2 + ear, &self.room, &mut room[at.clone()]);
+            for (place, out) in self.places.iter().zip(subs.chunks_exact_mut(dirs.len() * len)) {
+                self.base_part(ear, &place.1, &mut out[at.clone()]);
             }
-            self.add_cell(c, &mut out[..len]);
-            let [_, l2, tail] = self.stats[c];
-            bound.copy_from_slice(&[l2 * gain, tail * gain, base.map_or(0.0, |b| self.base_near[b] as f32), base.map_or(0.0, |b| long[b])]);
+        }
+    }
+
+    fn cell_part(&self, c: usize, out: &mut [f32]) {
+        out.fill(0.0);
+        self.add_cell_scaled(c, 1.0, out);
+    }
+
+    fn base_part(&self, ch: usize, from: &[f32], out: &mut [f32]) {
+        out.fill(0.0);
+        if let Some(x) = from.get(ch * self.nfft..(ch + 1) * self.nfft) {
+            let len = out.len().min(x.len());
+            out[..len].copy_from_slice(&x[..len]);
+        }
+    }
+
+    /// The first `EARLY` samples of the parts and what bounds their later output
+    /// for an EQ of `taps`: `[dir][ear]` cells, `[azimuth][ear]` room,
+    /// `[placement][ear]` sub. Bounds are the L2 of a cell's samples and tail, or for a base its
+    /// largest L2 over a short and over the EQ's length and its largest sample
+    /// past the first 256.
+    pub fn early_parts(&mut self, dirs: &[i32], crop: usize, taps: usize, out: &mut [f32], bounds: &mut [f32]) {
+        self.filter_cells(elev_mask(dirs));
+        let (len, span) = (EARLY.min(crop), taps.div_ceil(BLOCK) + 1);
+        let window = |x: &[f32]| -> [f32; 3] {
+            let b: Vec<f64> = x.chunks(BLOCK).map(energy).collect();
+            let near = b[(EARLY - BLOCK) / BLOCK..].windows(2).map(|w| w[0] + w[1]).fold(0.0, f64::max);
+            let mut run = 0.0;
+            let sums = (0..b.len()).map(|i| {
+                run += b[i] - if i >= span { b[i - span] } else { 0.0 };
+                run
+            });
+            [near.sqrt() as f32, sums.fold(0.0, f64::max).sqrt() as f32, max_abs_f32(&x[EARLY - BLOCK..])]
+        };
+        let of = |x: &[f32]| x.chunks_exact(self.nfft.max(1)).map(window).collect::<Vec<_>>();
+        let rooms = of(&self.room);
+        let mut slots = out.chunks_exact_mut(EARLY).zip(bounds.chunks_exact_mut(4));
+        for i in 0..dirs.len() {
+            let c = (dirs[i & !1] as usize * AZIMS + dirs[i | 1] as usize) * 2 + i % 2;
+            let (out, bound) = slots.next().unwrap();
+            out.fill(0.0);
+            self.cell_part(c, &mut out[..len]);
+            bound[..2].copy_from_slice(&self.stats[c][1..]);
+        }
+        for i in 0..2 * AZIMS {
+            let ch = self.group.get(i / 2).copied().unwrap_or(0) as usize * 2 + i % 2;
+            let (out, bound) = slots.next().unwrap();
+            out.fill(0.0);
+            self.base_part(ch, &self.room, &mut out[..len]);
+            bound[..3].copy_from_slice(&rooms.get(ch).copied().unwrap_or_default());
+        }
+        for (_, x) in &self.places {
+            for (ear, b) in of(x).iter().enumerate() {
+                let (out, bound) = slots.next().unwrap();
+                out.fill(0.0);
+                self.base_part(ear, x, &mut out[..len]);
+                bound[..3].copy_from_slice(b);
+            }
         }
     }
 
@@ -217,8 +260,11 @@ impl Engine {
 
     /// The first `out.len()` samples of cell `c`, added to `out`.
     fn add_cell(&self, c: usize, out: &mut [f32]) {
+        self.add_cell_scaled(c, self.scale as f32, out);
+    }
+
+    fn add_cell_scaled(&self, c: usize, g: f32, out: &mut [f32]) {
         let y = &self.cells[c * self.stride()..][..self.stride()];
-        let g = self.scale as f32;
         out.iter_mut().zip(&y[..HRIR]).for_each(|(o, v)| *o += v * g);
         if out.len() > HRIR {
             for (&a, mode) in y[HRIR..].iter().zip(self.model.iter().flat_map(|m| &m.tail)) {
@@ -230,6 +276,11 @@ impl Engine {
     /// Aligned sub, `[2][nfft]`, empty if unused.
     pub fn sub(&self) -> &[f32] {
         self.sub.as_ref().filter(|_| self.has_sub).map_or(&[], |s| s.out())
+    }
+
+    /// Address of placement `p` of `sub_places`, `[2][nfft]`.
+    pub fn place_ptr(&self, p: usize) -> usize {
+        self.places[p].1.as_ptr() as usize
     }
 
     pub fn sub_revision(&self) -> u32 {
@@ -329,17 +380,7 @@ impl Session {
                 spec[bins.clone()].to_vec()
             };
         }
-        let sum: f64 = bins
-            .clone()
-            .zip(&e.sample_band)
-            .map(|(k, room)| {
-                // Horner evaluation of the cell's spectrum at bin k.
-                let (s, c) = (-2.0 * std::f64::consts::PI * k as f64 / nfft as f64).sin_cos();
-                let (re, im) = cell.iter().rev().fold((0.0f64, 0.0f64), |(re, im), &x| (re * c - im * s + x as f64, re * s + im * c));
-                (room.re as f64 + gain * re).hypot(room.im as f64 + gain * im)
-            })
-            .sum();
-        let level = sum / bins.len().max(1) as f64;
+        let level = band_level(&cell_band(cell, bins, nfft), &e.sample_band, gain);
         let inv = if level > 0.0 { 1.0 / level } else { 1.0 };
 
         let mut sub = std::mem::take(&mut e.sub);
@@ -360,6 +401,52 @@ impl Session {
         self.engine = e;
         let crop = if defer_base { 0 } else { self.finish_base(level, crop_db) };
         (level, crop)
+    }
+
+    /// Hold the sub at other placements, `[shift, polarity]` each (0, 0 = none).
+    pub fn sub_places(&mut self, at: &[f64]) {
+        let e = &mut self.engine;
+        e.places = at
+            .chunks_exact(2)
+            .map(|p| {
+                let key = (p[0] as i64, p[1] as f32);
+                let sub = e.sub.as_ref().filter(|_| e.has_sub).map_or_else(|| vec![0.0; 2 * e.nfft], |s| s.at(key, &mut self.sos_scratch));
+                (key, sub)
+            })
+            .collect();
+    }
+
+    /// `[level, sub shift, sub polarity, crop index]` that `engine_prepare` would
+    /// find for other direct `gains` of the current engine. The crop index is -1
+    /// where `sub_places` does not hold the placement.
+    pub fn engine_gains(&mut self, gains: &[f64], crop_db: f64, out: &mut [f64]) {
+        let e = std::mem::take(&mut self.engine);
+        let nfft = e.nfft;
+        let (src_az, src_ear) = Engine::source(e.mirror, 6, 0);
+        let cell = &e.grid[((12 * AZIMS + src_az) * 2 + src_ear) * HRIR..][..HRIR];
+        let bin = |hz: f64| (hz * nfft as f64 / 44100.0) as usize;
+        let band = cell_band(cell, bin(50.0)..bin(180.0), nfft);
+        let align = e.sub.as_ref().filter(|_| e.has_sub).map(|s| s.for_gains(&e.sample, cell, &mut self.sos_scratch));
+        let mut parts = vec![0.0f32; 2 * nfft];
+        let (c, r) = parts.split_at_mut(nfft);
+        e.cell_part((12 * AZIMS + 6) * 2, c);
+        e.base_part(e.group.get(6).copied().unwrap_or(0) as usize * 2, &e.room, r);
+        let mut x = vec![0.0f32; nfft];
+        for (&gain, out) in gains.iter().zip(out.chunks_exact_mut(4)) {
+            let level = band_level(&band, &e.sample_band, gain);
+            let inv = if level > 0.0 { 1.0 / level } else { 1.0 };
+            let (a, b) = ((gain * inv) as f32, (inv * e.room_gain) as f32);
+            let place = align.as_ref().map_or((0, 0.0), |f| f(gain));
+            let crop = e.places.iter().find(|p| p.0 == place).map_or(-1.0, |(_, sub)| {
+                for (i, x) in x.iter_mut().enumerate() {
+                    *x = r[i] * b + sub[i] + c[i] * a;
+                }
+                crop_index(&x, crop_db) as f64
+            });
+            out.copy_from_slice(&[level, place.0 as f64, place.1 as f64, crop]);
+        }
+        drop(align);
+        self.engine = e;
     }
 
     /// The GPU reads the separate room and sub spectra. Build the combined
@@ -681,6 +768,21 @@ impl Session {
         }
         self.df_soa = Some(st);
     }
+}
+
+/// A cell's spectrum at `bins` of a length `nfft` transform.
+fn cell_band(cell: &[f32], bins: std::ops::Range<usize>, nfft: usize) -> Vec<(f64, f64)> {
+    bins.map(|k| {
+        let (s, c) = (-2.0 * std::f64::consts::PI * k as f64 / nfft as f64).sin_cos();
+        cell.iter().rev().fold((0.0f64, 0.0f64), |(re, im), &x| (re * c - im * s + x as f64, re * s + im * c))
+    })
+    .collect()
+}
+
+/// Mean magnitude of room plus `gain` times cell.
+fn band_level(cell: &[(f64, f64)], room: &[Complex<f32>], gain: f64) -> f64 {
+    let sum: f64 = cell.iter().zip(room).map(|((re, im), room)| (room.re as f64 + gain * re).hypot(room.im as f64 + gain * im)).sum();
+    sum / cell.len().max(1) as f64
 }
 
 /// Cells `[n][256]` -> `[n][256 + nb]` and, per cell, max |x|, L2 of samples

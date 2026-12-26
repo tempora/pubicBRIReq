@@ -151,7 +151,7 @@ js/                 Classic scripts sharing one global scope (see AGENTS.md)
   ash-synthesis.js            ASH 4ch BRIR synthesis (upstream order) + WAV export
   ash-shared-jobs.js          Grid/room jobs on shared WASM memory
   ash-worker.js / ash-worker-pool.js  Worker synthesis (pooled ash-core WASM)
-  ash-webgpu-ahead.js            Renders the settings one EQ change away in one GPU batch
+  ash-webgpu-ahead.js            Renders the settings one change away on the GPU, ahead of the edit
   ash-webgpu.js                  Optional WebGPU calibration (WASM fallback)
   live-routing.js             Live input, output sink recovery, details/power
   briq-worklet.js             briq WASM engine bridge (native/briq, vendor/briq/)

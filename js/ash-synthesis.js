@@ -3,8 +3,9 @@
     let ashGenerating = 0; // syntheses in progress
     // What the engine of the main-thread core currently holds.
     // `eqBasis`: inputs of eq_basis; `eqParts`: the FIR (or calibration factor)
-    // in each part of the EQ; `eqDone`: their product is in the core.
-    const ashEngineHolds = { grid: null, gridRevision: 0, room: null, eqBasis: null, eqParts: [], eqDone: false };
+    // in each part of the EQ; `eqDone`: their product is in the core; `scene`:
+    // what it is prepared for, whatever the direct gain.
+    const ashEngineHolds = { grid: null, gridRevision: 0, room: null, eqBasis: null, eqParts: [], eqDone: false, scene: null };
     const sameItems = (a, b) => !!a && a.length === b.length && a.every((v, i) => v === b[i]);
     const ASH_RENDER_SLOTS = 4; // unscaled outputs kept for returning to a setting
 
@@ -37,25 +38,69 @@
       return spare?.[0].length === frames ? spare : Array.from({ length: 4 }, () => new Float32Array(frames));
     }
 
-    // Have the GPU render every setting one EQ change away from this one
-    // (js/ash-webgpu-ahead.js), so that the edit finds it done.
-    let ashAheadTimer = null;
+    // Have the GPU render every setting one change away from this one
+    // (js/ash-webgpu-ahead.js), so that the edit finds it done. `at.scene` is
+    // everything that no direct gain and no EQ change touches.
+    let ashAheadTimer = null, ashSceneCount = 0;
     const ASH_FACTOR_STEPS = Array.from({ length: 21 }, (_, i) => Math.max(0.05, Number((i * 0.05).toFixed(2))));
+    const ashGainStep = (db) => Math.round(db * 10) + 100; // 0..200 for -10..10 dB
+    const ashAheadKey = (scene, step, renderKey) => `${scene.id}|${step}|${renderKey}`;
+    // Weights, crop and sub placement of the direct gains, for the three placements
+    // nearest to the gain `first`.
+    async function ashGainWeights(scene, first, valid) {
+      if (scene.gains.size) return;
+      const lin = (g) => Math.pow(10, (g - 100) / 200) * scene.sign, found = new Map();
+      const look = async (steps) => {
+        for (let i = 0; i < steps.length; i += 8) {
+          if (!valid()) return false;
+          const part = steps.slice(i, i + 8);
+          const rows = withAshMainHeap((ex, heap) => {
+            const out = heap.out(Float64Array, 4 * part.length);
+            ex.engine_gains(heap.put(Float64Array.from(part, lin)), part.length, scene.tailCropDb, out);
+            return heap.read(Float64Array, out, 4 * part.length);
+          });
+          part.forEach((g, k) => found.set(g, rows.subarray(4 * k, 4 * k + 4)));
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        return true;
+      };
+      const all = Array.from({ length: 201 }, (_, i) => i).sort((a, b) => Math.abs(a - first) - Math.abs(b - first));
+      const core = ashMainCoreState.ex;
+      core.engine_sub_places(0, 0);
+      if (!(await look(all))) return;
+      const places = [];
+      for (const g of all) {
+        const [, shift, pol] = found.get(g);
+        if (places.length < 3 && !places.some((p) => p[0] === shift && p[1] === pol)) places.push([shift, pol]);
+      }
+      if (!valid()) return;
+      withAshMainHeap((ex, heap) => ex.engine_sub_places(heap.put(Float64Array.from(places.flat())), places.length));
+      const placeOf = (g) => places.findIndex((p) => p[0] === found.get(g)[1] && p[1] === found.get(g)[2]);
+      if (!(await look(all.filter((g) => placeOf(g) >= 0)))) return;
+      scene.places = places.length;
+      for (const g of all) {
+        const [level, , , cropIndex] = found.get(g), place = placeOf(g);
+        const crop = place >= 0 ? scene.cropOf(cropIndex) : 0;
+        // All are rendered at the longest crop, so leave out any far longer one.
+        const ok = level > 0 && crop > 0 && crop <= scene.crop + 1024;
+        scene.gains.set(g, ok ? { level, place, crop, cropIndex, mix: [lin(g) / level, scene.roomGain / level] } : null);
+        if (ok) scene.longest = Math.max(scene.longest, crop);
+      }
+    }
     function scheduleAshAhead(at) {
       clearTimeout(ashAheadTimer);
-      const ahead = typeof ashWebGpu !== "undefined" && ashWebGpu.ahead();
-      if (!ahead || !ashWebGpu.holds(at.designed)) return;
-      const valid = () => !ashGenerating && ashPrepared === at.prep && ashWebGpu.holds(at.designed);
-      ashAheadTimer = setTimeout(async () => {
+      const ahead = typeof ashWebGpu !== "undefined" && ashWebGpu.ahead(), { scene } = at;
+      if (!ahead || !ashWebGpu.holdsScene(scene.gpu)) return;
+      const valid = () => !ashGenerating && ashPrepared === at.prep && ashEngineHolds.scene === scene;
+      ashAheadTimer = setTimeout(() => ahead.request(async () => {
         const kinds = [["room", "ashRoomTargetSelect"], ["pinna", "ashDriverEarSelect"], ["lfComp", null], ["elf", "ashLoudnessSelect"]];
-        const settings = [], seen = new Set(), postDirs = at.postDirsOf();
+        const eq = [], seen = new Set(), postDirs = at.postDirsOf(), refsOf = (firs) => [at.adjDb, at.ctfDb, ...firs];
         const add = (factor, firs) => {
-          const params = at.eqParams.slice();
+          const params = at.eqParams.slice(), id = [factor, ...firs.map(ashFirId)].join();
           params[4] = factor;
-          const key = at.keyOf(params), id = [factor, ...firs.map((f) => at.ids(f))].join();
           if (seen.has(id)) return;
           seen.add(id);
-          settings.push({ key, refs: [at.prep, at.adjDb, at.ctfDb, ...firs], factor, firs });
+          eq.push({ key: ashAheadKey(scene, at.step, at.keyOf(params)), refs: refsOf(firs), gain: at.step, factor, firs, crop: at.crop, frames: at.framesOf(at.crop) });
         };
         add(at.eqParams[4], at.firs);
         for (const [i, [kind, select]] of kinds.entries()) {
@@ -67,24 +112,38 @@
           }
         }
         for (const factor of ASH_FACTOR_STEPS) add(factor, at.firs);
-        if (!valid()) return;
-        const taps = Math.max(...settings.map((s) => s.firs.reduce((n, f) => n + Math.max(0, (f?.length || 0) - 1), at.firLen)));
-        const id = [at.crop, at.directions, taps].join();
-        if (at.prep.aheadInputs?.id !== id) at.prep.aheadInputs = { id };
-        ahead.request(() => (!valid() ? null : {
-          settings, crop: at.crop, up: at.up, resampler: at.resampler, frames: at.frames, taps, firLen: at.firLen, dirs: postDirs.length / 2, inputsKey: at.prep.aheadInputs, ...at.designed,
-          inputs: () => withAshMainHeap((ex, heap) => {
-            const ptr = heap.out(Float32Array, 4 * at.crop);
-            ex.engine_channels(heap.put(Int32Array.from(at.directions.flat())), at.crop, ptr);
-            return heap.read(Float32Array, ptr, 4 * at.crop);
+        await ashGainWeights(scene, at.step, valid);
+        if (!valid() || !scene.gains.get(at.step)) return null;
+        const gains = Array.from(scene.gains.keys()).filter((g) => scene.gains.get(g) && g !== at.step).sort((a, b) => Math.abs(a - at.step) - Math.abs(b - at.step))
+          .map((g) => {
+            const { crop } = scene.gains.get(g);
+            return { key: ashAheadKey(scene, g, at.keyOf(at.eqParams, crop)), refs: refsOf(at.firs), gain: g, factor: at.eqParams[4], firs: at.firs, crop, frames: at.framesOf(crop) };
+          });
+        const taps = Math.max(...eq.map((s) => s.firs.reduce((n, f) => n + Math.max(0, (f?.length || 0) - 1), at.firLen)));
+        const dirs = postDirs.length / 2, partsId = [taps, at.directions].join();
+        if (scene.parts?.id !== partsId) scene.parts = { id: partsId };
+        return {
+          scene: scene.gpu, valid, eq, gains, mixOf: (g) => scene.gains.get(g).mix, placeOf: (g) => scene.gains.get(g).place, places: scene.places,
+          subRows: scene.hasSub ? () => withAshMainHeap((ex, heap) => {
+            const size = 4 * 32769, out = heap.out(Float32Array, size * scene.places);
+            for (let p = 0; p < scene.places; p++) ex.room_filter(ex.engine_place_ptr(p), scene.nFft, 0, 0, 0, out + 4 * size * p);
+            return heap.read(Float32Array, out, size * scene.places);
+          }) : null,
+          design: at.design, partsKey: scene.parts,
+          crop: scene.longest, up: at.up, resampler: at.resampler, frames: at.framesOf(scene.longest), taps, firLen: at.firLen, dirs,
+          azims: Float32Array.from({ length: dirs }, (_, i) => postDirs[2 * i + 1]),
+          parts: () => withAshMainHeap((ex, heap) => {
+            const size = 4 * (2 + scene.places) * scene.longest, ptr = heap.out(Float32Array, size);
+            ex.engine_parts(heap.put(Int32Array.from(at.directions.flat())), scene.longest, scene.places, ptr);
+            return heap.read(Float32Array, ptr, size);
           }),
           early: () => withAshMainHeap((ex, heap) => {
-            const n = postDirs.length / 2, x = heap.out(Float32Array, n * 1024), bounds = heap.out(Float32Array, n * 8);
-            ex.engine_early_inputs(heap.put(postDirs), n, at.crop, taps, x, bounds);
+            const n = dirs + 72 + scene.places, x = heap.out(Float32Array, n * 1024), bounds = heap.out(Float32Array, n * 8);
+            ex.engine_early_parts(heap.put(postDirs), dirs, scene.longest, taps, scene.places, x, bounds);
             return [heap.read(Float32Array, x, n * 1024), heap.read(Float32Array, bounds, n * 8)];
           })
-        }));
-      }, 50);
+        };
+      }), 50);
     }
     const ashEqPart = (fir) => (fir && fir.length > 1 ? fir : null);
     const ashFirIds = new WeakMap();
@@ -501,13 +560,35 @@
         const subRows = useSub ? await (lfBrirPrefetch || fetchAshLfBrir(lfExt)) : null;
         if (useSub && !subRows) throw new Error(`ASH LF-extension dataset unavailable for ${lfExt} — generation aborted (fail-closed).`);
         const prepRefs = [sofa, room, subRows];
-        const prepKey = JSON.stringify([
+        const prepKeyOf = (scale) => JSON.stringify([
           document.getElementById("ashDirCorrectionSelect").value, lfSuppression, suppCutoffHz, zeroPhaseSupp, hrirPreprocessed,
-          gridScale, forceSym, nFft, measRt60Ms > 0, fadeStartMs, erDelaySmp, room.sectors ? null : [spkFl.azDeg, spkFr.azDeg],
+          scale, forceSym, nFft, measRt60Ms > 0, fadeStartMs, erDelaySmp, room.sectors ? null : [spkFl.azDeg, spkFr.azDeg],
           useSub ? [lfXover, orderCrossover, fbFiltering] : null, spatialRes, tailCropDb, isParametricCalib]);
-        let prep = ashPrepared;
-        if (!prep || prep.key !== prepKey || !prep.refs.every((ref, i) => ref === prepRefs[i])) {
-          ashPrepared = null;
+        const prepKey = prepKeyOf(gridScale), sceneKey = prepKeyOf(globalFlip ? "flipped" : ""), gainStep = ashGainStep(directGainDb);
+        const frames = (crop) => roundHalfEven((crop * exportFs) / fs);
+        const { up, down, taps } = ashResamplePlan(fs, exportFs);
+        const renderKeyOf = (crop) => (params) => JSON.stringify([crop, directions, legacyEqBiquads, Array.from(params)]);
+        const findAhead = (scene, crop, params, refs) => (scene && typeof ashWebGpu !== "undefined" &&
+          ashWebGpu.ahead()?.find(ashAheadKey(scene, gainStep, renderKeyOf(crop)(params) + exportFs), (r) => sameItems(r, refs))) || null;
+
+        let prep = ashPrepared, ahead = null;
+        const known = prep && sameItems(prep.refs, prepRefs);
+        let prepared = known && prep.key === prepKey && !prep.light;
+        if (!prepared && known && prep.scene?.key === sceneKey && !captureDirs) {
+          // Only the direct gain differs. If this one was rendered ahead, nothing
+          // needs preparing; the engine stays at the gain it had.
+          const { scene } = prep, weights = scene.gains.get(gainStep), { adjDb, ctfDb, eqParams } = eqSettings(scene.ctf);
+          ahead = weights && findAhead(scene, weights.crop, eqParams, [adjDb, ctfDb, ...(await eqFirsReady).map(ashEqPart)]);
+          if (ahead) {
+            prepared = true;
+            if (prep.key !== prepKey) {
+              ashPrepared = prep = { key: prepKey, refs: prepRefs, ctf: scene.ctf, avgMagB: weights.level, cropIndex: weights.cropIndex, scene, light: true };
+            }
+          }
+        }
+        if (!prepared) {
+          const oldScene = known && prep.scene?.key === sceneKey ? prep.scene : null;
+          ashPrepared = ashEngineHolds.scene = null;
           prep = { key: prepKey, refs: prepRefs };
           const lfOrder = fbFiltering ? Math.max(1, Math.trunc(orderCrossover / 2)) : orderCrossover;
           const sos = useSub ? [
@@ -603,8 +684,7 @@
                   simple: settings.eqParams[6] === 1, adjDb: settings.adjDb
                 },
                 // Its filter becomes the calibration part of the EQ.
-                onDesign(spectrum, fir, designed) {
-                  prep.designed = { designed, key: eqBasisKey(prep, settings) };
+                onDesign(spectrum, fir) {
                   withAshMainHeap((ex, heap) => {
                     ex.eq_basis_load(heap.put(spectrum), spectrum.length, firLen, settings.eqParams[6]);
                     ex.eq_part(0, heap.put(fir), firLen);
@@ -624,6 +704,16 @@
               if (finishInputs) finishInputs();
             }
           }
+          if (prep.avgDb && !isParametricCalib) {
+            // Kept from the last gain if the GPU still has all of its inputs.
+            const crop = cropFor(prep.cropIndex);
+            prep.scene = oldScene && ashWebGpu.holdsScene(oldScene.gpu) && oldScene.gains.get(gainStep)?.crop === crop ? oldScene : {
+              id: ++ashSceneCount, key: sceneKey, ctf: prep.ctf, crop, longest: crop, cropOf: cropFor, tailCropDb, nFft, hasSub: useSub,
+              sign: globalFlip ? -1 : 1, roomGain: roomHeld.gain, gains: new Map(),
+              gpu: ashWebGpu.scene({ elevs: eis.length, nb: core.engine_modes(0), room: roomHeld })
+            };
+            ashEngineHolds.scene = prep.scene;
+          }
           if (!prep.avgDb) prep.avgDb = await workers().dfCalibMean(eis, roomHeld, hp, nFft);
           ashPrepared = prep;
         }
@@ -640,11 +730,8 @@
         if (retainCtf && !ctfDb) showToast("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
         const putDesign = (heap) => [heap.put(Float64Array.from(prep.avgDb)), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0, ctfDb ? heap.put(ctfDb) : 0];
         // Unscaled outputs of the last settings, most recent first.
-        const frames = roundHalfEven((cropSamples * exportFs) / fs);
-        const { up, down, taps } = ashResamplePlan(fs, exportFs);
         const tapsPtr = () => (taps ? ashKeep("exportTaps", [taps], taps.byteLength, (ptr) => new Float32Array(core.memory.buffer, ptr, taps.length).set(taps)) : 0);
-        const renderKeyOf = (params) => JSON.stringify([cropSamples, directions, legacyEqBiquads, Array.from(params)]);
-        const renderKey = renderKeyOf(eqParams), renderRefs = [prep, adjDb, ctfDb, ...eqFirs];
+        const outFrames = frames(cropSamples), renderKey = renderKeyOf(cropSamples)(eqParams), renderRefs = [prep, adjDb, ctfDb, ...eqFirs];
         const renders = prep.renders || (prep.renders = []);
         let stereo = !outputsSent && renders.find((r) => r.key === renderKey && sameItems(r.refs, renderRefs) && (r.ptr || r.rate === exportFs));
         if (isParametricCalib && !(stereo && stereo.workerFloor == null && !captureDirs)) {
@@ -708,7 +795,7 @@
             new Int32Array(ex.memory.buffer, ptr, 2 * n).set(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a)))));
           return ex.engine_peak(dirs, n, cropSamples, heap.put(legacy), legacy.length, floor);
         });
-        const ahead = !stereo && !outputsSent && typeof ashWebGpu !== "undefined" && ashWebGpu.ahead()?.find(renderKey + exportFs, (refs) => sameItems(refs, renderRefs));
+        if (!stereo && !outputsSent && !ahead) ahead = findAhead(prep.scene, cropSamples, eqParams, renderRefs.slice(1));
         if (!stereo) {
           if (!ahead) loadEq();
           const slot = renders.length < ASH_RENDER_SLOTS ? renders.length : renders.pop().slot;
@@ -716,9 +803,9 @@
           const keep = (fill) => { stereo.ptr = ashKeep(`render${slot}`, [stereo], 16 * cropSamples, fill, true); };
           if (ahead) {
             // Only at this export rate; another one renders again.
-            const copy = (ptr) => new Float32Array(core.memory.buffer, ptr, 4 * frames).set(ahead.samples);
+            const copy = (ptr) => { for (let c = 0; c < 4; c++) new Float32Array(core.memory.buffer, ptr + 4 * outFrames * c, outFrames).set(ahead.channel(c)); };
             if (taps) {
-              stereo.resampled = ashKeep(`resampled${slot}`, [stereo, exportFs], 16 * frames, copy, true);
+              stereo.resampled = ashKeep(`resampled${slot}`, [stereo, exportFs], 16 * outFrames, copy, true);
               stereo.rate = exportFs;
             } else keep(copy);
             stereo.peak = ahead.peak;
@@ -774,23 +861,23 @@
         // other work.
         const exportPair = (channels, i, outPtr) => {
           const left = channels + 8 * cropSamples * i;
-          core.engine_export_pair(left, left + 4 * cropSamples, cropSamples, 1, tapsPtr(), up, down, outPtr, frames);
+          core.engine_export_pair(left, left + 4 * cropSamples, cropSamples, 1, tapsPtr(), up, down, outPtr, outFrames);
         };
-        const scalePair = (ptr, gain, outPtr) => core.engine_export_pair(ptr, ptr + 4 * frames, frames, gain, 0, 1, 1, outPtr, frames);
-        const readPair = (ptr) => [0, 1].map((c) => new Float32Array(core.memory.buffer, ptr + 4 * frames * c, frames).slice());
+        const scalePair = (ptr, gain, outPtr) => core.engine_export_pair(ptr, ptr + 4 * outFrames, outFrames, gain, 0, 1, 1, outPtr, outFrames);
+        const readPair = (ptr) => [0, 1].map((c) => new Float32Array(core.memory.buffer, ptr + 4 * outFrames * c, outFrames).slice());
         if (taps && !(stereo.resampled && stereo.rate === exportFs)) {
-          stereo.resampled = ashKeep(`resampled${stereo.slot}`, [stereo, exportFs], 16 * frames, (ptr) => {
-            for (let i = 0; i < 2; i++) exportPair(stereo.ptr, i, ptr + 8 * frames * i);
+          stereo.resampled = ashKeep(`resampled${stereo.slot}`, [stereo, exportFs], 16 * outFrames, (ptr) => {
+            for (let i = 0; i < 2; i++) exportPair(stereo.ptr, i, ptr + 8 * outFrames * i);
           }, true);
           stereo.rate = exportFs;
         }
         const unscaled = taps ? stereo.resampled : stereo.ptr;
-        const output = takeAshOutput(frames);
+        const output = takeAshOutput(outFrames);
         const finalChs = [spkFl, spkFr].flatMap((speaker, i) => {
           const gain = exportScale * db2mag(speaker.gainDb);
-          const from = ashKeep(`export${i}`, [stereo, exportFs, gain], 8 * frames, (ptr) => scalePair(unscaled + 8 * frames * i, gain, ptr), true);
+          const from = ashKeep(`export${i}`, [stereo, exportFs, gain], 8 * outFrames, (ptr) => scalePair(unscaled + 8 * outFrames * i, gain, ptr), true);
           return [0, 1].map((c) => {
-            output[2 * i + c].set(new Float32Array(core.memory.buffer, from + 4 * frames * c, frames));
+            output[2 * i + c].set(new Float32Array(core.memory.buffer, from + 4 * outFrames * c, outFrames));
             return output[2 * i + c];
           });
         });
@@ -803,7 +890,7 @@
           const pairs = captureDirs.map((_, i) => {
             const gain = exportScale * (pairGainsDb ? db2mag(Number(pairGainsDb[i]) || 0) : 1.0);
             return withAshMainHeap((ex, heap) => {
-              const ptr = heap.out(Float32Array, 2 * frames), out = heap.out(Float32Array, 2 * frames);
+              const ptr = heap.out(Float32Array, 2 * outFrames), out = heap.out(Float32Array, 2 * outFrames);
               exportPair(ex.engine_out_ptr(), i, ptr);
               scalePair(ptr, gain, out);
               return readPair(out);
@@ -849,12 +936,15 @@
 
         syncSlotCardVisuals();
         scheduleAudioDspUpdate();
-        prepareAshOutput(frames);
-        const held = prep.designed;
-        if (!opts?.background && !isParametricCalib && !legacy.length && directions.every(([ei]) => ei >= 0) &&
-            held && sameItems(held.key, eqBasisKey(prep, { adjDb, ctfDb, eqParams }))) {
+        prepareAshOutput(outFrames);
+        const design = prep.scene && !opts?.background && !legacy.length && !ctfDb && directions.every(([ei]) => ei >= 0) && ashWebGpu.designFor({
+          lowHz: calibLowHz, highHz: calibHighHz, fs, smoothN: calibSmoothN, factor: eqParams[4], firLen, simple: eqParams[6] === 1, adjDb
+        });
+        if (design) {
           scheduleAshAhead({
-            prep, designed: held.designed, eqParams, adjDb, ctfDb, firs: eqFirs, ids: ashFirId, keyOf: (params) => renderKeyOf(params) + exportFs, up, resampler: taps || null, frames, firLen, crop: cropSamples, directions,
+            prep, scene: prep.scene, step: gainStep, design, eqParams, adjDb, ctfDb, firs: eqFirs, crop: cropSamples,
+            keyOf: (params, crop = cropSamples) => renderKeyOf(crop)(params) + exportFs, framesOf: frames,
+            up, resampler: taps || null, firLen, directions,
             postDirsOf: () => Int32Array.from(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a))))
           });
         }
