@@ -354,7 +354,7 @@ ${transform("taps", "v[i] = eq(t, n) * vec2f(1.0, -1.0);", `if (k < p.taps) { F[
       const old = eq ? batches.filter((b) => b.eq) : [];
       batches = batches.filter((b) => !old.includes(b));
       old.forEach(recycle);
-      batches.push({ found, read, data, eq, keys: list.map((s) => s.key), refs: list[0].refs });
+      batches.push({ found, read, data, eq, keys: list.map((s) => s.key), refs: list[0].refs, allRefs: list.map((s) => s.refs) });
       if (!warm.has(read)) {
         await touchPages(data);
         warm.add(read);
@@ -387,7 +387,8 @@ ${transform("taps", "v[i] = eq(t, n) * vec2f(1.0, -1.0);", `if (k < p.taps) { F[
     let fresh = [];
     const eq = withIds(job.eq, fresh).slice(0, Math.min(SETS, Math.floor(MOST / bytesOf(job, 1))));
     if (!valid() && fresh.length) { partIds.clear(); return; }
-    if (eq.length && !(await batch(job, pipes, eq, fresh, true))) return;
+    const done = batches.some((b) => b.eq && b.keys.length === eq.length && b.keys.every((k, i) => k === eq[i].key && eq[i].refs.every((x, n) => x === b.allRefs[i][n])));
+    if (eq.length && !done && !(await batch(job, pipes, eq, fresh, true))) return;
     fresh = [];
     // Gains: keep the batches that still apply, then render the others.
     const want = withIds(job.gains, fresh).slice(0, Math.floor(MOST_GAINS / bytesOf(job, 1))), keys = new Map(want.map((s) => [s.key, s]));

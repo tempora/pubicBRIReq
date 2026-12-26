@@ -329,9 +329,42 @@
      * for anechoic spaces (upstream GUI rebuilds those from SOFA).
      */
     async function synthesizeAsh4chBrir(opts = null) {
+      const asked = performance.now();
+      clearTimeout(ashEarlyTimer);
+      // One already running is most likely this one; two may not overlap.
+      if (ashEarly) await ashEarly;
+      return runAshSynthesis(opts, asked);
+    }
+
+    // Generate as soon as a setting changes, without publishing: Generate then
+    // finds the outputs in the core and only copies them.
+    let ashEarly = null, ashEarlyTimer = null;
+    function scheduleAshEarly(tries = 400) {
+      clearTimeout(ashEarlyTimer);
+      ashEarlyTimer = setTimeout(() => {
+        const busy = ashGenerating || ashEarly || (typeof undoSuppressPoll !== "undefined" && undoSuppressPoll);
+        // Their change handlers load the datasets; never fetch them twice.
+        if (busy || !ashDatasetsLoaded()) {
+          if (tries > 0) scheduleAshEarly(tries - 1);
+          return;
+        }
+        ashEarly = runAshSynthesis({ early: true }, performance.now()).catch(() => {}).then(() => { ashEarly = null; });
+      }, 30);
+    }
+    function ashDatasetsLoaded() {
+      const value = (id) => document.getElementById(id).value, type = value("ashListenerTypeSelect");
+      if (!ashState.loadedRoomIr || ashState.loadedRoomIr.id !== value("ashSpaceSelect") || !ashState.loadedListenerSofa) return false;
+      if (type === "user_sofa") return true;
+      const list = type === "human" ? ashState.datasets.human : ashState.datasets.dummy;
+      const listener = (list.find((d) => d.id === value("ashDatasetSelect")) || list[0])?.listeners?.[parseInt(value("ashListenerSelect"), 10)];
+      return Boolean(listener) && String(ashState.loadedListenerSofa.loadedListenerKey || "").startsWith(listener.id + "|");
+    }
+
+    // `opts.early`: stop before publishing, and leave the page's texts alone.
+    async function runAshSynthesis(opts, tStart) {
+      const early = Boolean(opts?.early), notify = (...args) => { if (!early) showToast(...args); };
       const captureDirs = Array.isArray(opts?.captureDirs) && opts.captureDirs.length ? opts.captureDirs : null;
       let captureResult = null;
-      const tStart = performance.now();
       const progWrap = document.getElementById("ashSynthProgressWrap");
       const progBar = document.getElementById("ashSynthProgressBar");
       const stageTxt = document.getElementById("ashSynthStageText");
@@ -360,7 +393,7 @@
       let lastProgDomAt = tStart;
       let pendingProg = null;
       const flushProgDom = () => {
-        if (!pendingProg) return;
+        if (!pendingProg || early) return;
         const { pct, label } = pendingProg;
         pendingProg = null;
         lastProgDomAt = performance.now();
@@ -380,7 +413,7 @@
       const fs = 44100; // CN.FS — upstream synthesis rate, always
 
       ashGenerating++;
-      const busyTimer = setTimeout(() => { if (synBtn) synBtn.disabled = true; }, 100);
+      const busyTimer = setTimeout(() => { if (synBtn && !early) synBtn.disabled = true; }, 100);
       try {
         const exportFs = parseInt(document.getElementById("ashSampleRateSelect").value, 10) || 44100;
         // Parameter domains mirror the upstream GUI widgets (clamps in __main__.py).
@@ -459,7 +492,7 @@
         }
         const sofa = ashState.loadedListenerSofa;
         if (!sofa) {
-          showToast("No listener HRTF loaded — select a listener (or upload a .sofa) and generate again.", "error");
+          notify("No listener HRTF loaded — select a listener (or upload a .sofa) and generate again.", "error");
           return;
         }
         if (loadRoom) await fetchSelectedRoomFile();
@@ -467,7 +500,7 @@
         const spaceRec = ashState.spaces.find((s) => s.id === selectedSpaceId) || null;
         const measRt60Ms = Math.round((room.rt60 || 0) * 1000);
         if (measRt60Ms > 0 && !room.channels && !room.sectors && !room.sofa) {
-          showToast(`Room data for ${room.name} is unavailable (fetch failed?) — generation aborted.`, "error");
+          notify(`Room data for ${room.name} is unavailable (fetch failed?) — generation aborted.`, "error");
           return;
         }
         // Upstream: short mode if space in AC_SPACE_LIST_LOWRT60 else long mode
@@ -727,7 +760,7 @@
         if (!pinnaFir || !elfFir) throw new Error("ASH EQ dataset missing (driver-ear/loudness FIR) — generation aborted (fail-closed).");
         const eqFirs = [roomTargetFir, pinnaFir, lfCompFir, elfFir].map(ashEqPart);
         const { ctfDb, adjDb, eqParams } = eqSettings(ctf);
-        if (retainCtf && !ctfDb) showToast("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
+        if (retainCtf && !ctfDb) notify("CTF retain mode needs a SOFA-built HRIR dataset (precompiled NPY has no CTF); using Enable Calibration.", "warn");
         const putDesign = (heap) => [heap.put(Float64Array.from(prep.avgDb)), heap.put(eqParams), adjDb ? heap.put(adjDb) : 0, ctfDb ? heap.put(ctfDb) : 0];
         // Unscaled outputs of the last settings, most recent first.
         const tapsPtr = () => (taps ? ashKeep("exportTaps", [taps], taps.byteLength, (ptr) => new Float32Array(core.memory.buffer, ptr, taps.length).set(taps)) : 0);
@@ -821,7 +854,10 @@
             // All first-ear guards pass up to replayFloor, so the seeded
             // scan reaches exactly the same state (tests/ash-warm.lean).
             const seed = Math.max(...results.map((r) => r.peak));
-            if (seed > replayFloor) stereo.workerFloor = seed;
+            if (seed > replayFloor) {
+              if (early) stereo.peak = gridPeak(seed);
+              else stereo.workerFloor = seed;
+            }
           } else {
             keep((ptr) => {
               const finish = !legacy.length && postAshSharedRender(directions, cropSamples, ptr);
@@ -872,15 +908,30 @@
           stereo.rate = exportFs;
         }
         const unscaled = taps ? stereo.resampled : stereo.ptr;
-        const output = takeAshOutput(outFrames);
-        const finalChs = [spkFl, spkFr].flatMap((speaker, i) => {
+        const exported = [spkFl, spkFr].map((speaker, i) => {
           const gain = exportScale * db2mag(speaker.gainDb);
-          const from = ashKeep(`export${i}`, [stereo, exportFs, gain], 8 * outFrames, (ptr) => scalePair(unscaled + 8 * outFrames * i, gain, ptr), true);
-          return [0, 1].map((c) => {
-            output[2 * i + c].set(new Float32Array(core.memory.buffer, from + 4 * outFrames * c, outFrames));
-            return output[2 * i + c];
-          });
+          return ashKeep(`export${i}`, [stereo, exportFs, gain], 8 * outFrames, (ptr) => scalePair(unscaled + 8 * outFrames * i, gain, ptr), true);
         });
+        const renderAhead = () => {
+          const design = prep.scene && !opts?.background && !legacy.length && !ctfDb && directions.every(([ei]) => ei >= 0) && ashWebGpu.designFor({
+            lowHz: calibLowHz, highHz: calibHighHz, fs, smoothN: calibSmoothN, factor: eqParams[4], firLen, simple: eqParams[6] === 1, adjDb
+          });
+          if (design) {
+            scheduleAshAhead({
+              prep, scene: prep.scene, step: gainStep, design, eqParams, adjDb, ctfDb, firs: eqFirs, crop: cropSamples,
+              keyOf: (params, crop = cropSamples) => renderKeyOf(crop)(params) + exportFs, framesOf: frames,
+              up, resampler: taps || null, firLen, directions,
+              postDirsOf: () => Int32Array.from(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a))))
+            });
+          }
+        };
+        if (early) {
+          prepareAshOutput(outFrames);
+          renderAhead();
+          return;
+        }
+        const finalChs = takeAshOutput(outFrames);
+        finalChs.forEach((ch, c) => ch.set(new Float32Array(core.memory.buffer, exported[c >> 1] + 4 * outFrames * (c & 1), outFrames)));
 
         if (captureDirs) {
           const pairGainsDb = Array.isArray(opts?.capturePairGainsDb) ? opts.capturePairGainsDb : null;
@@ -937,17 +988,7 @@
         syncSlotCardVisuals();
         scheduleAudioDspUpdate();
         prepareAshOutput(outFrames);
-        const design = prep.scene && !opts?.background && !legacy.length && !ctfDb && directions.every(([ei]) => ei >= 0) && ashWebGpu.designFor({
-          lowHz: calibLowHz, highHz: calibHighHz, fs, smoothN: calibSmoothN, factor: eqParams[4], firLen, simple: eqParams[6] === 1, adjDb
-        });
-        if (design) {
-          scheduleAshAhead({
-            prep, scene: prep.scene, step: gainStep, design, eqParams, adjDb, ctfDb, firs: eqFirs, crop: cropSamples,
-            keyOf: (params, crop = cropSamples) => renderKeyOf(crop)(params) + exportFs, framesOf: frames,
-            up, resampler: taps || null, firLen, directions,
-            postDirsOf: () => Int32Array.from(postGrid.elevs.flatMap((e) => postGrid.azims.flatMap((a) => cellOf(e, a))))
-          });
-        }
+        renderAhead();
         // Curves, telemetry and the copy for the next page load follow later;
         // `background` callers put the previous BRIR back instead.
         if (!opts?.background) {
@@ -961,11 +1002,11 @@
           : elapsedMs > 0 ? `${Math.round(elapsedMs * 1000)} µs` : "<1 ms";
         updateProg(100, `Complete: ${room.name} (${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz)`);
         if (timerTxt) timerTxt.textContent = `${duration} (100%)`;
-        showToast(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${duration}).`, "success", "ashReadyToast");
+        notify(`BRIR ready: ${finalChs[0].length.toLocaleString()} samples @ ${exportFs} Hz (${duration}).`, "success", "ashReadyToast");
         return captureResult;
       } catch (err) {
         console.error("ASH synthesis failed:", err);
-        showToast(`ASH synthesis failed: ${err.message || err}`, "error");
+        notify(`ASH synthesis failed: ${err.message || err}`, "error");
       } finally {
         clearTimeout(busyTimer);
         if (!--ashGenerating && synBtn?.disabled) synBtn.disabled = false;
@@ -1180,7 +1221,17 @@
       e.target.value = "";
     });
 
-    document.getElementById("ashSynthesizeBtn").addEventListener("click", () => { if (!ashGenerating) synthesizeAsh4chBrir(); });
+    let ashAsked = false; // Generate pressed and not finished
+    document.getElementById("ashSynthesizeBtn").addEventListener("click", async () => {
+      if (ashAsked || (ashGenerating && !ashEarly)) return;
+      ashAsked = true;
+      try { await synthesizeAsh4chBrir(); } finally { ashAsked = false; }
+    });
+    for (const type of ["input", "change"]) {
+      document.addEventListener(type, ({ target }) => {
+        if (/^(ash|adv)/.test(target.id || "") && target.type !== "file" && target.id !== "advCorsProxy") scheduleAshEarly();
+      });
+    }
 
     document.getElementById("ashExport4chBtn").addEventListener("click", async () => {
       if (!state.brirLoaded || !state.brirRawChannels) {
