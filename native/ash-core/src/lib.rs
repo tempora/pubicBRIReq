@@ -550,6 +550,24 @@ pub extern "C" fn render_channel(input_ptr: usize, len: i32, eq_ptr: usize, eq_l
     unsafe { sess().render_channel(sl_f32_c(input_ptr, n), sl_f32_c(eq_ptr, n32(eq_len)), sl_f32(out_ptr, n)) }
 }
 
+/// Time-domain inputs of two directions, `[dir][ear][crop]`.
+#[no_mangle]
+pub extern "C" fn engine_channels(dirs_ptr: usize, crop: i32, out_ptr: usize) {
+    let (e, dirs, crop) = (&mut sess().engine, unsafe { sl_i32_c(dirs_ptr, 4) }, n32(crop));
+    for (i, out) in unsafe { sl_f32(out_ptr, 4 * crop) }.chunks_exact_mut(crop).enumerate() {
+        let elev = n32(dirs[i & !1]);
+        e.filter_cells(1 << elev);
+        out.copy_from_slice(&e.channel(elev, dirs[i | 1] as usize, i % 2, crop));
+    }
+}
+
+/// See `Engine::early_inputs`: `[n][2][512]` samples and `[n][2][4]` bounds.
+#[no_mangle]
+pub extern "C" fn engine_early_inputs(dirs_ptr: usize, n: i32, crop: i32, taps: i32, out_ptr: usize, bounds_ptr: usize) {
+    let n = n32(n);
+    unsafe { sess().engine.early_inputs(sl_i32_c(dirs_ptr, 2 * n), n32(crop), n32(taps), sl_f32(out_ptr, n * 1024), sl_f32(bounds_ptr, n * 8)) }
+}
+
 /// Stage the inputs of two directions for an EQ of `taps`, to be transformed by
 /// `transform_block`. Writes `[transform length, samples per block, blocks per
 /// channel, samples per channel, input address, spectrum address]`.

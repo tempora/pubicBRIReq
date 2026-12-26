@@ -20,7 +20,7 @@
  * Keep APP_ASSET_V in sync with the `?v=` cache-buster on the script tags
  * in index.html; bump both together on every JS/WASM change.
  */
-const APP_ASSET_V = "20261226-3";
+const APP_ASSET_V = "20261226-4";
 const APP_CACHE = `mybrir-app-${APP_ASSET_V}`;
 // "ash-core-v2" is owned by js/ash-worker-pool.js/js/ash-worker.js (fetch-controlled WASM cache) and
 // must survive service-worker updates.
@@ -41,7 +41,7 @@ const PRECACHE_PATHS = [
   "js/briq-worklet.js",
   "js/mushra-loudness-and-generation.js", "js/mushra-audition.js",
   "js/ash-catalog.js", "js/ash-toolset.js", "js/ash-synthesis.js",
-  "js/ash-shared-jobs.js", "js/ash-worker-pool.js", "js/ash-webgpu.js", "js/room-drawer.js", "js/ui-tabs.js", "js/theme.js",
+  "js/ash-shared-jobs.js", "js/ash-worker-pool.js", "js/ash-webgpu-ahead.js", "js/ash-webgpu.js", "js/room-drawer.js", "js/ui-tabs.js", "js/theme.js",
   "js/undo-redo.js", "js/preset-library.js",
   "js/upmix71.js", "js/upmix71-synth.js", "js/ash-worker.js",
   "vendor/ash-core/ash-core-simd.wasm",

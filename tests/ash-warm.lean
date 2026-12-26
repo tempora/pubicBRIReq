@@ -292,4 +292,98 @@ theorem overlap {State Inputs Filter Output : Type} (transform : State → Nat �
       render (transform st (length (design st))) (design st) := by
   rw [h]
 
+/-
+  Rendering ahead (js/ash-webgpu-ahead.js). One submission renders every
+  setting one change away from the current one, so an edit only looks it up.
+-/
+
+-- Convolution sample n of input x with taps e, over exact integers.
+def conv (x e : Nat → Int) (n : Nat) : Int :=
+  ((List.range (n + 1)).map fun j => x (n - j) * e j).sum
+
+theorem sumAdd (f g : Nat → Int) (l : List Nat) :
+    (l.map fun j => f j + g j).sum = (l.map f).sum + (l.map g).sum := by
+  induction l with
+  | nil => rfl
+  | cons a l ih => simp only [List.map_cons, List.sum_cons, ih]; omega
+
+-- (exact) Complex numbers as pairs. The filter is real, so both ears go
+-- through ONE complex transform as left + i right and come back separated:
+-- half the transforms.
+theorem earPacking (l r e : Nat → Int) (n : Nat) :
+    (conv l e n, conv r e n) =
+      (((List.range (n + 1)).map fun j => l (n - j) * e j - r (n - j) * 0).sum,
+       ((List.range (n + 1)).map fun j => l (n - j) * 0 + r (n - j) * e j).sum) := by
+  simp [conv]
+
+-- (exact) A gain after resampling (or any other filter) is a gain before it, so
+-- outputs are kept unscaled at the export rate and a gain edit only multiplies.
+theorem gainLast (x taps : Nat → Int) (g : Int) (n : Nat) :
+    conv (fun i => g * x i) taps n = g * conv x taps n := by
+  unfold conv
+  generalize List.range (n + 1) = l
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    simp only [List.map_cons, List.sum_cons, Int.mul_add, Int.mul_assoc] at ih ⊢
+    rw [ih]
+
+-- Output samples below m only depend on inputs and taps below m. The peak
+-- candidates therefore come from short transforms (`noWrap`: length 2 m).
+theorem earlyOnly {x x' e e' : Nat → Int} {m n : Nat} (hn : n < m)
+    (hx : ∀ i, i < m → x i = x' i) (he : ∀ i, i < m → e i = e' i) :
+    conv x e n = conv x' e' n := by
+  unfold conv
+  congr 1
+  apply List.map_congr_left
+  intro j hj
+  have : j < n + 1 := List.mem_range.mp hj
+  rw [hx _ (by omega), he _ (by omega)]
+
+-- The peak over all samples is the peak over the early ones whenever a bound
+-- on the late ones does not exceed it. Otherwise the caller must scan.
+theorem latePeak (early late : List Nat) (bound : Nat)
+    (small : ∀ v ∈ late, v ≤ bound) (cert : bound ≤ early.foldr max 0) :
+    (early ++ late).foldr max 0 = early.foldr max 0 := by
+  have tail : ∀ l : List Nat, (∀ v ∈ l, v ≤ bound) → l.foldr max 0 ≤ bound := by
+    intro l
+    induction l with
+    | nil => intro _; exact Nat.zero_le _
+    | cons a l ih =>
+      intro h
+      have h₁ := h a (List.mem_cons_self ..)
+      have h₂ := ih fun v hv => h v (List.mem_cons_of_mem _ hv)
+      simp only [List.foldr_cons]
+      omega
+  have split : ∀ l : List Nat, (l ++ late).foldr max 0 = max (l.foldr max 0) (late.foldr max 0) := by
+    intro l
+    induction l with
+    | nil => simp
+    | cons a l ih => simp only [List.cons_append, List.foldr_cons, ih]; omega
+  have := tail late small
+  rw [split]
+  omega
+
+-- A result rendered ahead equals the one rendered on demand if it is stored
+-- under everything the render depends on.
+theorem lookup {Setting Output : Type} [DecidableEq Setting] (render : Setting → Output)
+    (ahead : List Setting) (s : Setting) (o : Output)
+    (hit : (ahead.map fun k => (k, render k)).lookup s = some o) : o = render s := by
+  induction ahead with
+  | nil => simp at hit
+  | cons a l ih =>
+    simp only [List.map_cons, List.lookup_cons] at hit
+    split at hit
+    · next h => rw [eq_of_beq h]; exact (Option.some.inj hit).symm
+    · exact ih hit
+
+-- Why ahead: an answer the GPU is only asked for after the edit cannot arrive
+-- before one round trip, however fast it computes. One asked for at least a
+-- round trip plus its work earlier is already there.
+theorem askedAfter {edit asked trip work done : Nat} (after : edit ≤ asked)
+    (arrives : asked + trip + work ≤ done) : edit + trip ≤ done := by omega
+
+theorem askedBefore {edit asked trip work : Nat} (before : asked + trip + work ≤ edit) :
+    max edit (asked + trip + work) = edit := by omega
+
 end AshWarm

@@ -134,6 +134,40 @@ impl Engine {
         self.eq_plan = None;
     }
 
+    /// The first `EARLY` input samples of both ears of `dirs`, `[dir][ear][EARLY]`,
+    /// and what bounds their later output for an EQ of `taps`: L2 of the cell's
+    /// samples and of its tail, and the largest L2 of the base over a short and
+    /// over an EQ's length (js/ash-webgpu-ahead.js).
+    pub fn early_inputs(&mut self, dirs: &[i32], crop: usize, taps: usize, out: &mut [f32], bounds: &mut [f32]) {
+        self.filter_cells(elev_mask(dirs));
+        let (gain, span) = (self.scale.abs() as f32, taps.div_ceil(BLOCK) + 1);
+        let long: Vec<f32> = self
+            .base_blocks
+            .iter()
+            .map(|b| {
+                let mut run = 0.0;
+                let sums = (0..b.len()).map(|i| {
+                    run += b[i] - if i >= span { b[i - span] } else { 0.0 };
+                    run
+                });
+                sums.fold(0.0, f64::max).sqrt() as f32
+            })
+            .collect();
+        let len = EARLY.min(crop);
+        for (i, (out, bound)) in out.chunks_exact_mut(EARLY).zip(bounds.chunks_exact_mut(4)).enumerate() {
+            let (az, ear) = (dirs[i / 2 * 2 + 1] as usize, i % 2);
+            let c = (dirs[i / 2 * 2] as usize * AZIMS + az) * 2 + ear;
+            let base = self.base_channel(az, ear);
+            out.fill(0.0);
+            if let Some(ch) = base {
+                out[..len].copy_from_slice(&self.base[ch * self.nfft..][..len]);
+            }
+            self.add_cell(c, &mut out[..len]);
+            let [_, l2, tail] = self.stats[c];
+            bound.copy_from_slice(&[l2 * gain, tail * gain, base.map_or(0.0, |b| self.base_near[b] as f32), base.map_or(0.0, |b| long[b])]);
+        }
+    }
+
     pub fn inputs_begin(&mut self, dirs: &[i32], crop: usize, taps: usize) -> [usize; 6] {
         let blocks = Blocks::new(crop, taps);
         self.filter_cells(elev_mask(dirs));

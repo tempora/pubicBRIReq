@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE = runpy.run_path(str(ROOT / "tests/ash-wasm.py"))
 KEY = "G8_AS043_high"
 URL = "http://127.0.0.1:8123/"
-ASSETS = ("index.html", "js/ash-synthesis.js", "js/ash-webgpu.js", "js/ash-worker.js",
+ASSETS = ("index.html", "js/ash-synthesis.js", "js/ash-webgpu-ahead.js", "js/ash-webgpu.js", "js/ash-worker.js",
           "js/ash-worker-pool.js", "js/ash-shared-jobs.js", "js/ash-toolset.js", "js/upmix71.js",
           "vendor/ash-core/ash-core-simd.wasm")
 # What sw.js adds in the app; without them the worker messages are measured.
@@ -124,6 +124,58 @@ DESIGN = """async () => {
   return rows;
 }"""
 
+# Settings served from the batch rendered ahead, against rendering them on demand:
+# [setting, error in dB, peak ratio - 1, us from the batch, us on demand].
+AHEAD = """async () => {
+  const ahead = ashWebGpu.ahead(), find = ahead.find, rows = [];
+  const set = (id, v) => { document.getElementById(id).value = String(v); };
+  const wait = async () => {
+    await new Promise(r => setTimeout(r, 100));
+    while (ahead.busy()) await new Promise(r => setTimeout(r, 5));
+    await new Promise(r => setTimeout(r, 30));
+  };
+  let hits = 0, off = false;
+  ahead.find = (...args) => { const hit = off ? null : find(...args); if (hit) hits++; return hit; };
+  const run = async () => {
+    ashPrepared.renders.length = 0;
+    const t = performance.now();
+    await synthesizeAsh4chBrir();
+    return [Math.round((performance.now() - t) * 1000), state.brirRawChannels, state.brirMaxAmpEst];
+  };
+  try {
+    set("advCalibMethod", "Min. Phase FIR - Enhanced");
+    set("advGeneralFirLen", 4096);
+    ashPrepared = null;
+    await synthesizeAsh4chBrir();
+    for (const rate of ["44100", "48000", "96000"]) {
+      set("ashSampleRateSelect", rate);
+      await synthesizeAsh4chBrir();
+      await wait();
+      await wait();
+      for (const [id, v] of [["ashRoomTargetSelect", "toole"], ["advCalibFactor", "0.35"], ["ashDriverEarSelect", "ffku"], ["ashLoudnessSelect", "iso80"]]) {
+        hits = 0;
+        set(id, v);
+        const [us, a, peak] = await run();
+        if (hits !== 1) throw Error("not rendered ahead: " + id + " at " + rate);
+        off = true;
+        const [slow, b, ref] = await run();
+        off = false;
+        let e = 0, s = 0;
+        b.forEach((ch, c) => ch.forEach((y, i) => { e += (a[c][i] - y) ** 2; s += y * y; }));
+        rows.push([id + "=" + v + "@" + rate, 10 * Math.log10(e / s), Math.abs(peak / ref - 1), us, slow]);
+        await wait();
+      }
+      set("ashRoomTargetSelect", "flat");
+      set("advCalibFactor", "1");
+      set("ashDriverEarSelect", "none");
+      set("ashLoudnessSelect", "none");
+    }
+  } finally {
+    ahead.find = find;
+  }
+  return rows;
+}"""
+
 HASH = """() => Promise.all(state.brirRawChannels.map(async x => {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", x));
   return Array.from(bytes, v => v.toString(16).padStart(2, "0")).join("");
@@ -198,6 +250,9 @@ def main():
             design = pages[None].evaluate(DESIGN)
             print("GPU filter design vs CPU, dB:", [(name, round(db, 1)) for name, db in design])
             assert all(db <= -110 for _, db in design)
+            for name, db, peak, us, slow in pages[None].evaluate(AHEAD):
+                print(f"rendered ahead {name}: {db:.1f} dB, peak {peak:.0e}, {us} us, on demand {slow} us")
+                assert db <= -110 and peak < 1e-5
             assert not errors, errors
             browser.close()
     finally:

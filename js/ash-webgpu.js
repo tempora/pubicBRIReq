@@ -368,6 +368,11 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
       pass.dispatchWorkgroups(count);
     }
     pass.end();
+    // Where the folded spectrum stays until the next design.
+    gpu.designed = {
+      basis: { buffer: out, offset: 4 * (H + 1), floats: words - d.firLen - H - 1, m },
+      tables: { buffer: gpu.tables.buffer, window: 4 * H + 4096 }
+    };
     return { out, size: 4 * words, spectrum: H + 1, fir: words - d.firLen };
   }
   let lastTables = null; // { key, adjDb, tables }
@@ -384,16 +389,21 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     starting = (async () => {
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
       if (!adapter || adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter) return;
-      const device = await adapter.requestDevice();
+      // Batches rendered ahead can exceed the default binding size.
+      const { maxStorageBufferBindingSize, maxBufferSize } = adapter.limits, most = 2 ** 30;
+      const device = await adapter.requestDevice({ requiredLimits: {
+        maxStorageBufferBindingSize: Math.min(most, maxStorageBufferBindingSize), maxBufferSize: Math.min(most, maxBufferSize)
+      } });
       const tw = new Float32Array(2 * N);
       for (let k = 0; k < N; k++) {
         const a = (-2 * Math.PI * k) / N;
         tw[2 * k] = Math.cos(a);
         tw[2 * k + 1] = Math.sin(a);
       }
-      gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, pool: new Map(), ok: false };
+      gpu = { device, pipelines: new Map(), staging: null, cells: null, modes: null, room: null, sub: null, pool: new Map(), designed: null, ahead: null, ok: false };
       device.lost.then(() => { if (gpu && gpu.device === device) gpu = null; });
       gpu.twiddles = upload(tw);
+      if (typeof createAshAhead === "function") gpu.ahead = createAshAhead(device, gpu.twiddles);
       gpu.filter = device.createComputePipelineAsync({
         layout: "auto", compute: { module: device.createShaderModule({ code: filterWgsl }), entryPoint: "main" }
       }).catch(() => null);
@@ -554,6 +564,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     if (!gpu) return;
     for (const b of gpu.pool.values()) b.destroy();
     gpu.pool.clear();
+    gpu.designed = null;
   }
 
   // Jobs share the staging buffer and caches, so they run one at a time.
@@ -588,7 +599,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
       const channels = room || sub ? 2 * Math.max(1, groups) : 0;
       const bBase = channels ? work("base", channels * ROWS * 8) : none;
       const design = designFor(wanted);
-      let made = null;
+      let made = null, designed = null;
       const result = submit((enc) => {
         if (up) stageCopies(up, enc);
         if (filter) encode(enc, filter.pipeline, [filter.grid, filter.matrix, y], elevs * NAZ / 2);
@@ -596,13 +607,14 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
         encode(enc, spectrum, [bU, y, gpu.twiddles, modes || none, bBase, group || none, bSums], 129, elevs);
         encode(enc, average, [bU, bSums, bAvg], ROWS / 64);
         if (design) made = encodeDesign(enc, design, bAvg, temp);
+        designed = gpu.designed;
         return made ? [made.out, made.size] : [bAvg, H * 4];
       }, (all) => {
         const avg = all.slice(0, H);
         // Every tap depends on every bin, so one finite tap vouches for them.
         // The design has no level floor: 1e-8 must stay out of reach.
         if (made && Number.isFinite(all[made.fir]) && all[H] + 40 + 0.8 * design.tables.maxAdj < 155) {
-          onDesign(all.subarray(made.spectrum, made.fir), all.subarray(made.fir));
+          onDesign(all.subarray(made.spectrum, made.fir), all.subarray(made.fir), designed);
         } else if (!Number.isFinite(avg.reduce((a, b) => a + b, 0))) throw new Error("non-finite average");
         return avg;
       });
@@ -655,6 +667,9 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     start,
     openUpload,
     ready: () => Boolean(gpu && gpu.ok),
+    // Rendering ahead (js/ash-webgpu-ahead.js), and whether a design is still held.
+    ahead: () => (gpu && gpu.ok && gpu.ahead) || null,
+    holds: (designed) => Boolean(gpu && designed && gpu.designed === designed),
 
     // Mean dB spectrum of the HRIR grid `[25][72][2][256]`.
     averageGrid: (flat) => exclusive(async () => Float64Array.from(await averageDb(25, 0, 0, (_, temp) => ({ y: temp(upload(flat)), cellGain: 1 })))),
@@ -662,7 +677,7 @@ fn main(@builtin(local_invocation_index) j: u32, @builtin(workgroup_id) w: vec3u
     // DF average (dB per bin) over the engine's cells at elevation indices
     // `eis`. `room`: see stageAshRoom. `design`: also design the calibration
     // filter for these settings and, where covered, pass views of its folded log
-    // spectrum and FIR to `onDesign`.
+    // spectrum and FIR to `onDesign`, with a token for `ahead`.
     calibrate({ design, onDesign, onSubmitted, rawGrid, eis, hp, cellsKey, room, hasSub, roomGain, nFft }) {
       const ex = ashMainCoreState.ex;
       const nb = ex.engine_modes(0);
