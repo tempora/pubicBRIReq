@@ -4,7 +4,7 @@
 Inputs (written by the bench scripts; readme-webgpu-bench.json holds medians):
   tests/readme-ash-bench.json   -> media/readme/perf-vs-ash-toolset.png
   tests/readme-dsp-bench.json   -> media/readme/perf-dsp-briq-vs-effetune.png
-  tests/readme-webgpu-bench.json -> media/readme/perf-webgpu-{before-after,progress,stages}.png
+  tests/readme-webgpu-bench.json (from readme-webgpu-bench.py) -> media/readme/perf-webgpu-{before-after,progress,stages}.png
 """
 import json, os, statistics
 import matplotlib
@@ -181,8 +181,8 @@ def render_webgpu():
 
     rows = data["progress"]
     fig = webgpu_figure((12, 5.4), "BRIR generation time, change by change",
-                        f"AS-043, High, new listener and room each time. Medians of {rows[0]['runs']} generations over 4 browser launches, "
-                        f"all versions interleaved.\nFrom \"Graph analysis after delivery\" on, the graphs follow about 2 ms after the BRIR. {machine}",
+                        f"AS-043, High, new listener and room each time. Medians of {rows[0]['runs']} generations, from \"Edits reuse finished work\" on of {rows[-1]['runs']} in a "
+                        f"later session, where \"Shorter GPU wait\" took {data['laterSession']['total']:.1f} ms.\nFrom \"Graph analysis after delivery\" on, the graphs follow about 2 ms after the BRIR. {machine}",
                         PHASES, 0.275, 0.2)
     ax = fig.add_subplot()
     hbar_axes(ax, 34)
@@ -200,60 +200,50 @@ def render_webgpu():
 
     s = data["stages"]
     ms = dict(s["meanMs"])
-    groups = [
-        (0, "Settings, handing out jobs", ["settings, filters", "post grid+room jobs"]),
-        (0, "Workers build grid and room", ["grid + room (workers)"]),
-        (1, "Upload to the GPU", ["send upload to GPU"]),
-        (1, "Levels and bass alignment", ["levels + sub alignment"]),
-        (1, "GPU wait", ["submit calibration", "CPU work during GPU", "rest of GPU wait"]),
-        (1, "Read the result back", ["read back result"]),
-        (2, "EQ design", ["EQ design"]),
-        (2, "Hand outputs to workers", ["prepare 4 output channels"]),
-        (2, "Peak search", ["peak search"]),
-        (2, "Wait for output convolution", ["wait for output convolution"]),
-        (2, "Export scaling, status text", ["export scaling", "status text, toast, hand over"]),
-    ]
-    assert sorted(k for _, _, ks in groups for k in ks) == sorted(ms)
+    groups = [(0, "Grid and room, with upload"), (1, "Levels and bass alignment"), (1, "Record and submit"), (1, "CPU work while the GPU runs"),
+              (1, "Rest of the GPU wait"), (1, "Take over the filter"), (2, "Combine the EQ"), (2, "Peak search"), (2, "Wait for output convolution"),
+              (2, "Scale, publish, status text")]
+    assert [g[1] for g in groups] == list(ms)
     fig = webgpu_figure((12, 5.8), "Where the time goes in one BRIR generation",
-                        f"AS-043, High, new listener and room. Mean of {s['runs']} generations over 5 browser launches, commit {data['commit']}. "
-                        f"Main thread, left to right in time.\nThe main thread builds the room base and output channels for about 1 ms of the GPU wait. {machine}",
+                        f"AS-043, High, new listener and room. Mean of {s['runs']} generations, commit {data['commit']}. Main thread, left to right in time.\n"
+                        f"The GPU averages all directions and designs the calibration filter in one submission. {machine}",
                         PHASES, 0.235, 0.185)
     ax = fig.add_subplot()
-    hbar_axes(ax, 11.6)
+    hbar_axes(ax, sum(ms.values()) * 1.1)
     x = 0
-    for y, (phase, label, keys) in enumerate(groups):
-        w = sum(ms[k] for k in keys)
+    for y, (phase, label) in enumerate(groups):
+        w = ms[label]
         ax.barh(y, w, left=x, height=0.56, color=PHASES[phase][1])
         x += w
-        ax.text(x + 0.1, y, f"{w:.1f} ms", va="center", fontsize=10.5, color=TEXT, bbox=PAD)
+        ax.text(x + 0.07, y, f"{w:.1f} ms" if w >= 0.1 else f"{w:.2f} ms", va="center", fontsize=10.5, color=TEXT, bbox=PAD)
     ax.set_yticks(range(len(groups)), [g[1] for g in groups], fontsize=11, color=TEXT)
-    ax.set_xticks(range(0, 12, 2))
     ax.set_xlabel("Milliseconds since the start of the generation", fontsize=10.5)
     fig.savefig(os.path.join(media, "perf-webgpu-stages.png"))
     plt.close(fig)
 
-    v = data["vsMain"]
-    versions = [("Before (main)", "#d97706"), ("After (engine-rework)", "#0e9fbc")]
-    fig = webgpu_figure((15, 5.4), "BRIR generation on WebGPU, before and after the engine rework",
-                        f"Median of {v['runs']} generations per bar, workers warm, datasets already loaded. An EQ change needs no calibration.\n"
-                        f"Before includes the graph update; after, the graphs follow 2 to 7 ms later. {machine}",
+    v = data["versions"]
+    versions = [("Before the engine rework", "#d97706"), ("24 December", "#0e9fbc"), ("Now", "#a78bfa")]
+    miss = v["missMs"]
+    fig = webgpu_figure((15, 5.4), "BRIR generation on WebGPU",
+                        f"Median of {v['runs']} generations per bar, edits {v['pauseMs']} ms apart, workers warm, datasets loaded. Now, edits pick up a result the GPU rendered ahead; "
+                        f"one that comes before\nit is ready takes {min(miss.values()):.0f} to {max(miss.values()):.0f} ms for the direct gain. From 24 December on, the graphs follow after the BRIR. {machine}",
                         versions, 0.05, 0.23, 0.8)
     configs = [("low", "AS-043\nLow"), ("medium", "AS-043\nMedium"), ("high", "AS-043\nHigh"), ("long", "AS-003\nlong room"), ("5sector", "AS-015\n5-sector")]
     axes = fig.subplots(1, 3, sharey=True)
     fig.subplots_adjust(wspace=0.06)
-    for ax, (kind, name) in zip(axes, [("new", "New listener and room"), ("gain", "Direct gain changed"), ("eq", "EQ setting changed")]):
+    for ax, (kind, name) in zip(axes, [("new", "New listener and room"), ("gain", "Direct gain changed"), ("eq", "Room target changed")]):
         style_axes(ax)
         ax.spines["left"].set_visible(False)
         for i, (key, _) in enumerate(configs):
-            a, b = v["cases"][kind][key]["main"][0], v["cases"][kind][key]["now"][0]
-            for dx, val, (_, color) in ((-0.195, a, versions[0]), (0.195, b, versions[1])):
-                ax.bar(i + dx, val, width=0.36, color=color)
-                ax.text(i + dx, val + 1, f"{val:.0f}", ha="center", va="bottom", fontsize=10, color=MUTED, bbox=PAD)
-            ax.text(i, a + 6, f"{a / b:.1f}×", ha="center", va="bottom", fontsize=12.5, fontweight="bold", bbox=PAD)
+            bars = v["cases"][kind][key]
+            for dx, val, (_, color) in zip((-0.28, 0, 0.28), bars, versions):
+                ax.bar(i + dx, val, width=0.26, color=color)
+                ax.text(i + dx, val + 1, f"{val:.0f}" if val >= 10 else f"{val:.1f}", ha="center", va="bottom", fontsize=9, color=MUTED, bbox=PAD)
+            ax.text(i, bars[0] + 8.5, f"{bars[0] / bars[2]:.0f}×", ha="center", va="bottom", fontsize=12.5, fontweight="bold", bbox=PAD)
         ax.set_xticks(range(len(configs)), [c[1] for c in configs], fontsize=9.5)
         ax.set_title(name, loc="left", fontsize=12, color=TEXT, pad=10)
-        ax.set_ylim(0, 90)
-        ax.set_yticks(range(0, 81, 20))
+        ax.set_ylim(0, max(max(c) for k in v["cases"].values() for c in k.values()) + 16)
+        ax.set_yticks(range(0, 101, 20))
     axes[0].set_ylabel("Generation time (ms, lower is better)", fontsize=10.5)
     fig.savefig(os.path.join(media, "perf-webgpu-before-after.png"))
     plt.close(fig)

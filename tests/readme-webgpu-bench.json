@@ -1,7 +1,7 @@
 {
  "machine": "RTX 5060 Ti, Ryzen 9 5900X, headless Chrome",
- "date": "2026-12-24",
- "commit": "948c5cf",
+ "date": "2026-12-26",
+ "commit": "5f1d3e3",
  "progress": [
   {
    "commit": "b67cce9",
@@ -74,234 +74,179 @@
    "calibrated": 6.74,
    "total": 10.76,
    "runs": 64
+  },
+  {
+   "commit": "2f0311b",
+   "label": "Edits reuse finished work",
+   "gridRoom": 2.99,
+   "calibrated": 7.54,
+   "total": 11.52,
+   "runs": 200
+  },
+  {
+   "commit": "ba82541",
+   "label": "Filter design on the GPU",
+   "gridRoom": 2.96,
+   "calibrated": 7.44,
+   "total": 9.59,
+   "runs": 200
+  },
+  {
+   "commit": "5f1d3e3",
+   "label": "Render ahead of the edit",
+   "gridRoom": 2.96,
+   "calibrated": 7.94,
+   "total": 10.02,
+   "runs": 200
   }
  ],
  "stages": {
-  "runs": 150,
-  "total": 10.59,
+  "runs": 200,
+  "total": 10.1,
   "meanMs": [
    [
-    "settings, filters",
-    0.151
+    "Grid and room, with upload",
+    2.973
    ],
    [
-    "post grid+room jobs",
-    0.434
+    "Levels and bass alignment",
+    0.929
    ],
    [
-    "grid + room (workers)",
-    2.359
+    "Record and submit",
+    1.8
    ],
    [
-    "send upload to GPU",
-    0.19
+    "CPU work while the GPU runs",
+    0.944
    ],
    [
-    "levels + sub alignment",
-    0.988
+    "Rest of the GPU wait",
+    1.175
    ],
    [
-    "submit calibration",
-    0.121
+    "Take over the filter",
+    0.175
    ],
    [
-    "CPU work during GPU",
-    1.037
+    "Combine the EQ",
+    0.323
    ],
    [
-    "rest of GPU wait",
-    1.082
+    "Peak search",
+    0.771
    ],
    [
-    "read back result",
-    0.279
+    "Wait for output convolution",
+    0.581
    ],
    [
-    "EQ design",
-    2.157
-   ],
-   [
-    "prepare 4 output channels",
-    0.203
-   ],
-   [
-    "peak search",
-    0.983
-   ],
-   [
-    "wait for output convolution",
-    0.197
-   ],
-   [
-    "export scaling",
-    0.25
-   ],
-   [
-    "status text, toast, hand over",
-    0.152
+    "Scale, publish, status text",
+    0.433
    ]
   ]
  },
- "vsMain": {
+ "versions": {
+  "commits": [
+   "ead8f6d",
+   "948c5cf",
+   "5f1d3e3"
+  ],
   "runs": 20,
-  "note": "[BRIR ready, graphs updated] in ms",
+  "pauseMs": 200,
+  "missMs": {
+   "low": 3.56,
+   "medium": 4.28,
+   "high": 4.42,
+   "long": 6.14,
+   "5sector": 4.15
+  },
   "cases": {
    "new": {
-    "low": {
-     "main": [
-      52.4,
-      52.4
-     ],
-     "now": [
-      13.96,
-      16.3
-     ]
-    },
-    "medium": {
-     "main": [
-      56.5,
-      56.5
-     ],
-     "now": [
-      10.33,
-      12.53
-     ]
-    },
-    "high": {
-     "main": [
-      59.85,
-      59.85
-     ],
-     "now": [
-      10.65,
-      12.67
-     ]
-    },
-    "long": {
-     "main": [
-      76.4,
-      76.4
-     ],
-     "now": [
-      25.98,
-      33.36
-     ]
-    },
-    "5sector": {
-     "main": [
-      56.25,
-      56.25
-     ],
-     "now": [
-      13.26,
-      16.3
-     ]
-    }
+    "low": [
+     77.46,
+     13.68,
+     12.87
+    ],
+    "medium": [
+     71.04,
+     11.07,
+     9.88
+    ],
+    "high": [
+     74.18,
+     11.56,
+     10.1
+    ],
+    "long": [
+     98.67,
+     29.27,
+     22.31
+    ],
+    "5sector": [
+     68.33,
+     14.76,
+     13.31
+    ]
    },
    "gain": {
-    "low": {
-     "main": [
-      41.45,
-      41.45
-     ],
-     "now": [
-      7.86,
-      10.31
-     ]
-    },
-    "medium": {
-     "main": [
-      43.2,
-      43.2
-     ],
-     "now": [
-      7.85,
-      9.82
-     ]
-    },
-    "high": {
-     "main": [
-      42.45,
-      42.45
-     ],
-     "now": [
-      8.06,
-      10.09
-     ]
-    },
-    "long": {
-     "main": [
-      64.15,
-      64.15
-     ],
-     "now": [
-      10.25,
-      16.4
-     ]
-    },
-    "5sector": {
-     "main": [
-      44.25,
-      44.25
-     ],
-     "now": [
-      7.03,
-      10.21
-     ]
-    }
+    "low": [
+     36.23,
+     6.9,
+     0.45
+    ],
+    "medium": [
+     38.82,
+     8.3,
+     0.48
+    ],
+    "high": [
+     40.29,
+     8.45,
+     0.46
+    ],
+    "long": [
+     54.49,
+     10.67,
+     0.82
+    ],
+    "5sector": [
+     37.0,
+     6.88,
+     0.86
+    ]
    },
    "eq": {
-    "low": {
-     "main": [
-      12.45,
-      12.45
-     ],
-     "now": [
-      4.9,
-      6.96
-     ]
-    },
-    "medium": {
-     "main": [
-      12.15,
-      12.15
-     ],
-     "now": [
-      4.47,
-      6.32
-     ]
-    },
-    "high": {
-     "main": [
-      12.4,
-      12.45
-     ],
-     "now": [
-      4.76,
-      6.68
-     ]
-    },
-    "long": {
-     "main": [
-      19.5,
-      19.5
-     ],
-     "now": [
-      7.44,
-      13.85
-     ]
-    },
-    "5sector": {
-     "main": [
-      13.15,
-      13.15
-     ],
-     "now": [
-      4.68,
-      7.87
-     ]
-    }
+    "low": [
+     13.9,
+     4.98,
+     0.45
+    ],
+    "medium": [
+     13.83,
+     4.5,
+     0.46
+    ],
+    "high": [
+     14.02,
+     4.74,
+     0.43
+    ],
+    "long": [
+     23.23,
+     8.32,
+     1.11
+    ],
+    "5sector": [
+     16.07,
+     4.7,
+     0.73
+    ]
    }
   }
+ },
+ "laterSession": {
+  "commit": "948c5cf",
+  "total": 11.27
  }
 }
